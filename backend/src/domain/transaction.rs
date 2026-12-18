@@ -279,15 +279,40 @@ impl Transaction {
         if amount.is_zero() {
             return Err(TransactionError::ZeroAmount);
         }
-        Ok(Self {
-            id: TransactionId::new(),
+        Ok(Self::reconstitute(
+            TransactionId::new(),
             user_id,
             amount,
             category,
             note,
             date,
             transaction_type,
-        })
+        ))
+    }
+
+    /// Rebuilds a transaction from persisted fields, keeping the stored id.
+    ///
+    /// Used by repository adapters when hydrating rows; unlike [`create`](Self::create)
+    /// it does not validate (the stored data was validated on the way in).
+    #[allow(clippy::too_many_arguments)]
+    pub fn reconstitute(
+        id: TransactionId,
+        user_id: UserId,
+        amount: Money,
+        category: Category,
+        note: Note,
+        date: NaiveDate,
+        transaction_type: TransactionType,
+    ) -> Self {
+        Self {
+            id,
+            user_id,
+            amount,
+            category,
+            note,
+            date,
+            transaction_type,
+        }
     }
 
     /// The transaction's unique id.
