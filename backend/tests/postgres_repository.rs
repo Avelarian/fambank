@@ -208,3 +208,39 @@ async fn list_for_user_only_returns_the_callers_transactions() {
         .expect("list bob");
     assert_eq!(bobs_list, vec![bobs_tx]);
 }
+
+// -------------------------------------------------------------- migrations ----
+
+#[tokio::test]
+async fn run_migrations_is_idempotent() {
+    let Some(pool) = test_pool().await else {
+        eprintln!("skipping: no Postgres reachable (set DATABASE_URL)");
+        return;
+    };
+    // `test_pool` already ran the migrations once; running them again must
+    // be a no-op, not an error.
+    run_migrations(&pool)
+        .await
+        .expect("re-running migrations must be safe");
+}
+
+// ------------------------------------------------------------ error mapping ----
+
+#[tokio::test]
+async fn saving_a_transaction_for_an_unknown_user_is_a_storage_error() {
+    let Some(pool) = test_pool().await else {
+        eprintln!("skipping: no Postgres reachable (set DATABASE_URL)");
+        return;
+    };
+    let transactions = PgTransactionRepository::new(pool);
+    let orphan = fresh_transaction(UserId::new(), -100, 2024, 6, 1);
+
+    let err = transactions
+        .save(&orphan)
+        .await
+        .expect_err("FK violation must fail");
+    assert!(
+        matches!(err, RepositoryError::Storage(_)),
+        "foreign-key violations must surface as Storage, got {err:?}"
+    );
+}
