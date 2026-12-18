@@ -10,6 +10,10 @@ use async_trait::async_trait;
 use crate::domain::transaction::Transaction;
 use crate::domain::user::{Email, User, UserId};
 
+mod auth;
+
+pub use auth::{Clock, PasswordHasher, PasswordHashingError, TokenError, TokenIssuer};
+
 /// Errors a repository can return.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RepositoryError {

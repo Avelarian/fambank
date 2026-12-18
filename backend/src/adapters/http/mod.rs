@@ -1,0 +1,128 @@
+//! Inbound HTTP adapter: exposes the auth gateway endpoints
+//!
+//! - `POST /auth/register` — create a user, returns 201 + JWT (409 on
+//!   duplicate email, 400 on invalid input),
+//! - `POST /auth/login` — verify credentials, returns 200 + JWT (401 on
+//!   wrong credentials).
+
+use std::sync::Arc;
+
+use axum::extract::State;
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::routing::post;
+use axum::{Json, Router};
+use serde::{Deserialize, Serialize};
+
+use crate::application::auth_service::{
+    AuthError, AuthService, AuthSession, LoginRequest, RegisterRequest,
+};
+
+/// Body of `POST /auth/register`.
+#[derive(Clone, Debug, Deserialize)]
+pub struct RegisterBody {
+    /// The email address to register with.
+    pub email: String,
+    /// The plain-text password (min 8 chars).
+    pub password: String,
+}
+
+/// Body of `POST /auth/login`.
+#[derive(Clone, Debug, Deserialize)]
+pub struct LoginBody {
+    /// The email address to log in with.
+    pub email: String,
+    /// The plain-text password.
+    pub password: String,
+}
+
+/// The authenticated user, as returned in an [`AuthResponse`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct UserDto {
+    /// The user id (UUID).
+    pub id: String,
+    /// The user's email.
+    pub email: String,
+}
+
+/// Successful register/login response body.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct AuthResponse {
+    /// The signed JWT.
+    pub token: String,
+    /// Always `"Bearer"`.
+    pub token_type: String,
+    /// Unix timestamp (seconds) at which the token expires.
+    pub expires_at: u64,
+    /// The authenticated user.
+    pub user: UserDto,
+}
+
+impl From<AuthSession> for AuthResponse {
+    fn from(session: AuthSession) -> Self {
+        Self {
+            token: session.token().to_string(),
+            token_type: "Bearer".to_string(),
+            expires_at: session.expires_at(),
+            user: UserDto {
+                id: session.user_id().to_string(),
+                email: session.email().to_string(),
+            },
+        }
+    }
+}
+
+/// Error response body.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ErrorResponse {
+    /// Human-readable error message.
+    pub error: String,
+}
+
+/// Builds the auth router with the two auth endpoints.
+pub fn auth_router(auth: Arc<AuthService>) -> Router {
+    Router::new()
+        .route("/auth/register", post(register))
+        .route("/auth/login", post(login))
+        .with_state(auth)
+}
+
+async fn register(
+    State(auth): State<Arc<AuthService>>,
+    Json(body): Json<RegisterBody>,
+) -> Response {
+    match auth
+        .register(RegisterRequest::new(body.email, body.password))
+        .await
+    {
+        Ok(session) => (StatusCode::CREATED, Json(AuthResponse::from(session))).into_response(),
+        Err(err) => error_response(err),
+    }
+}
+
+async fn login(State(auth): State<Arc<AuthService>>, Json(body): Json<LoginBody>) -> Response {
+    match auth
+        .login(LoginRequest::new(body.email, body.password))
+        .await
+    {
+        Ok(session) => (StatusCode::OK, Json(AuthResponse::from(session))).into_response(),
+        Err(err) => error_response(err),
+    }
+}
+
+/// Maps an [`AuthError`] onto an HTTP status + JSON error body.
+fn error_response(err: AuthError) -> Response {
+    let status = match &err {
+        AuthError::Validation(_) => StatusCode::BAD_REQUEST,
+        AuthError::DuplicateEmail => StatusCode::CONFLICT,
+        AuthError::InvalidCredentials => StatusCode::UNAUTHORIZED,
+        AuthError::Storage(_) => StatusCode::INTERNAL_SERVER_ERROR,
+    };
+    (
+        status,
+        Json(ErrorResponse {
+            error: err.to_string(),
+        }),
+    )
+        .into_response()
+}
