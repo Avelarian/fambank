@@ -1,6 +1,9 @@
 //! fambank backend library crate.
 //!
-//! Hexagonal architecture: the domain core lives in [`domain`]; ports and
-//! adapters will be added by later tickets.
+//! Hexagonal architecture: the domain core lives in [`domain`], the
+//! outbound ports in [`ports`], and the concrete adapters (Postgres) in
+//! [`adapters`].
 
+pub mod adapters;
 pub mod domain;
+pub mod ports;
