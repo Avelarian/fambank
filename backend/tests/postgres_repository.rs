@@ -224,6 +224,76 @@ async fn run_migrations_is_idempotent() {
         .expect("re-running migrations must be safe");
 }
 
+// ------------------------------------------------------- schema guarantees ----
+
+#[tokio::test]
+async fn deleting_a_user_cascades_to_their_transactions() {
+    let Some(pool) = test_pool().await else {
+        eprintln!("skipping: no Postgres reachable (set DATABASE_URL)");
+        return;
+    };
+    let users = PgUserRepository::new(pool.clone());
+    let transactions = PgTransactionRepository::new(pool.clone());
+    let user = fresh_user(fresh_email());
+    users.save(&user).await.expect("save user");
+    let tx = fresh_transaction(user.id(), -100, 2024, 7, 1);
+    transactions.save(&tx).await.expect("save transaction");
+
+    // The FK is declared ON DELETE CASCADE: removing the user must succeed
+    // and take the transactions with it.
+    sqlx::query("DELETE FROM users WHERE id = $1")
+        .bind(user.id().as_uuid())
+        .execute(&pool)
+        .await
+        .expect("deleting the owning user must not violate the FK");
+
+    assert!(users
+        .find_by_id(user.id())
+        .await
+        .expect("find by id")
+        .is_none());
+    let remaining = transactions
+        .list_for_user(user.id())
+        .await
+        .expect("list transactions");
+    assert!(
+        remaining.is_empty(),
+        "transactions must be cascade-deleted with their user"
+    );
+}
+
+#[tokio::test]
+async fn transactions_table_rejects_unknown_type_at_the_db_level() {
+    let Some(pool) = test_pool().await else {
+        eprintln!("skipping: no Postgres reachable (set DATABASE_URL)");
+        return;
+    };
+    let users = PgUserRepository::new(pool.clone());
+    let user = fresh_user(fresh_email());
+    users.save(&user).await.expect("save user");
+
+    // Bypass the repository to prove the CHECK constraint itself guards
+    // the `type` column.
+    let result = sqlx::query(
+        "INSERT INTO transactions (id, user_id, amount_cents, category, note, date, type) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7)",
+    )
+    .bind(Uuid::new_v4())
+    .bind(user.id().as_uuid())
+    .bind(-100_i64)
+    .bind("groceries")
+    .bind("note")
+    .bind(NaiveDate::from_ymd_opt(2024, 8, 1).unwrap())
+    .bind("transfer")
+    .execute(&pool)
+    .await;
+
+    assert!(
+        result.is_err(),
+        "the DB CHECK constraint must reject a type other than income/expense"
+    );
+}
+
 // ------------------------------------------------------------ error mapping ----
 
 #[tokio::test]
