@@ -1,1 +1,17 @@
-The sandbox's file_system connector is broken (its Python helper at /tmp/sandbox-helpers-0/eb34bc025ef4649a fails to install: 'invalid syntax (__init__.py, line 44)'), so I had zero read/write access to /workspace/fambank and could not run cargo. Can you re-provision or repair the sandbox helper (or restart the worker in a fresh sandbox) so file_system.bash/read_file/write_file/edit work again? Once filesystem access works, I will implement T4 test-first: failing integration tests in backend/tests/transactions.rs (201 with valid JWT, 401 for missing/invalid JWT, 422/400 for invalid payloads), then the POST /transactions endpoint + validation wired through backend/src/adapters/http/transactions.rs, backend/src/application/transaction.rs, and the mod.rs files, matching the conventions of the existing T1–T3 code, and run cargo fmt, cargo clippy -- -D warnings, and the database-free tests.
+# Spec 001 — questions / interpretation notes
+
+## T3 (JWT auth gateway)
+
+Q: Does "register/login endpoints" in T3's scope include the inbound HTTP
+layer (axum router + binary), or only the gateway service?
+
+Resolution (implemented): both. T3 adds `adapters::http` with
+`POST /auth/register` and `POST /auth/login` (201/200 + JWT, 409 duplicate,
+401 bad credentials, 400 invalid input) and a `main.rs` wiring Postgres +
+argon2 + HS256 JWT + system clock. T4/T5 will extend the same router with
+the transaction endpoints and bearer-token extraction.
+
+Chosen defaults: HS256 with a shared secret (`JWT_SECRET` env, ephemeral
+random fallback with a warning), argon2id hashing, 24 h token TTL, minimum
+password length 8. Login returns the same 401 body for unknown email and
+wrong password so the endpoint does not leak which emails are registered.
