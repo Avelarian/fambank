@@ -1,3 +1,15 @@
 import { Routes } from '@angular/router';
+import { authGuard } from './auth/auth.guard';
+import { Login } from './login/login';
+import { Transactions } from './transactions/transactions';
 
-export const routes: Routes = [];
+export const routes: Routes = [
+  { path: 'login', component: Login },
+  {
+    path: 'transactions',
+    component: Transactions,
+    canActivate: [authGuard],
+  },
+  { path: '', pathMatch: 'full', redirectTo: 'transactions' },
+  { path: '**', redirectTo: 'transactions' },
+];

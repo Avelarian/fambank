@@ -3,7 +3,14 @@
 //! - `POST /auth/register` — create a user, returns 201 + JWT (409 on
 //!   duplicate email, 400 on invalid input),
 //! - `POST /auth/login` — verify credentials, returns 200 + JWT (401 on
-//!   wrong credentials).
+//!   wrong credentials),
+//!
+//! and the transaction endpoints
+//!
+//! - `POST /transactions` — create a transaction for the authenticated user
+//!   (201, 401 without a valid bearer JWT, 400 on an invalid payload),
+//! - `GET /transactions` — list the authenticated user's own transactions,
+//!   newest first (200, 401 without a valid bearer JWT).
 
 use std::sync::Arc;
 
@@ -17,6 +24,11 @@ use serde::{Deserialize, Serialize};
 use crate::application::auth_service::{
     AuthError, AuthService, AuthSession, LoginRequest, RegisterRequest,
 };
+use crate::application::transaction_service::TransactionService;
+
+mod transactions;
+
+pub use transactions::{transactions_router, CreateTransactionBody, TransactionDto};
 
 /// Body of `POST /auth/register`.
 #[derive(Clone, Debug, Deserialize)]
@@ -85,6 +97,14 @@ pub fn auth_router(auth: Arc<AuthService>) -> Router {
         .route("/auth/register", post(register))
         .route("/auth/login", post(login))
         .with_state(auth)
+}
+
+/// Builds the whole application router: auth endpoints plus the transaction
+/// endpoints.
+pub fn app_router(auth: Arc<AuthService>, transactions: Arc<TransactionService>) -> Router {
+    Router::new()
+        .merge(auth_router(auth))
+        .merge(transactions_router(transactions))
 }
 
 async fn register(
