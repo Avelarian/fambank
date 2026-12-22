@@ -2,3 +2,4 @@
 //! the outbound ports. Inbound adapters (HTTP, ...) call these services.
 
 pub mod auth_service;
+pub mod transaction_service;

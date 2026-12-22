@@ -1,6 +1,6 @@
 //! fambank backend binary: wires the Postgres repositories, the argon2
 //! password hasher, the HS256 JWT issuer and the system clock into the auth
-//! service, then serves the HTTP adapter.
+//! and transaction services, then serves the HTTP adapter.
 //!
 //! Configuration via environment variables:
 //! - `DATABASE_URL` (required) — Postgres connection string,
@@ -11,12 +11,17 @@
 use std::sync::Arc;
 
 use fambank_backend::adapters::clock::SystemClock;
-use fambank_backend::adapters::http::auth_router;
+use fambank_backend::adapters::http::app_router;
 use fambank_backend::adapters::jwt::Hs256TokenIssuer;
 use fambank_backend::adapters::password::Argon2PasswordHasher;
-use fambank_backend::adapters::postgres::{run_migrations, PgUserRepository};
+use fambank_backend::adapters::postgres::{
+    run_migrations, PgTransactionRepository, PgUserRepository,
+};
 use fambank_backend::application::auth_service::AuthService;
-use fambank_backend::ports::{Clock, PasswordHasher, TokenIssuer, UserRepository};
+use fambank_backend::application::transaction_service::TransactionService;
+use fambank_backend::ports::{
+    Clock, PasswordHasher, TokenIssuer, TransactionRepository, UserRepository,
+};
 use sqlx::postgres::PgPoolOptions;
 use uuid::Uuid;
 
@@ -43,13 +48,20 @@ async fn main() {
         .await
         .expect("migrations must apply cleanly");
 
-    let users: Arc<dyn UserRepository> = Arc::new(PgUserRepository::new(pool));
+    let users: Arc<dyn UserRepository> = Arc::new(PgUserRepository::new(pool.clone()));
+    let transactions: Arc<dyn TransactionRepository> = Arc::new(PgTransactionRepository::new(pool));
     let hasher: Arc<dyn PasswordHasher> = Arc::new(Argon2PasswordHasher::new());
     let tokens: Arc<dyn TokenIssuer> = Arc::new(Hs256TokenIssuer::new(jwt_secret));
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
 
-    let auth = Arc::new(AuthService::new(users, hasher, tokens, clock));
-    let app = auth_router(auth);
+    let auth = Arc::new(AuthService::new(
+        users,
+        hasher,
+        tokens.clone(),
+        clock.clone(),
+    ));
+    let transaction_service = Arc::new(TransactionService::new(transactions, tokens, clock));
+    let app = app_router(auth, transaction_service);
 
     let listener = tokio::net::TcpListener::bind(&bind)
         .await

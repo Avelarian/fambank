@@ -1,0 +1,165 @@
+//! Inbound HTTP adapter for transactions:
+//!
+//! - `POST /transactions` — create a transaction for the authenticated
+//!   user, returns 201 + the created transaction (401 without a valid
+//!   `Authorization: Bearer` JWT, 400 on an invalid payload).
+
+use std::sync::Arc;
+
+use axum::body::Bytes;
+use axum::extract::State;
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::post;
+use axum::{Json, Router};
+use serde::{Deserialize, Serialize};
+
+use crate::application::transaction_service::{
+    CreateTransactionRequest, TransactionService, TransactionServiceError,
+};
+use crate::domain::transaction::Transaction;
+
+use super::ErrorResponse;
+
+/// State for the transactions router.
+#[derive(Clone)]
+pub struct TransactionsState {
+    service: Arc<TransactionService>,
+}
+
+/// Builds the transactions router with `POST /transactions`.
+pub fn transactions_router(service: Arc<TransactionService>) -> Router {
+    Router::new()
+        .route("/transactions", post(create_transaction))
+        .with_state(TransactionsState { service })
+}
+
+/// Body of `POST /transactions`.
+#[derive(Clone, Debug, Deserialize)]
+pub struct CreateTransactionBody {
+    /// The amount in major units (e.g. `12.34`); must be positive — the sign
+    /// is derived from `type`.
+    pub amount: f64,
+    /// The category, e.g. `groceries`.
+    pub category: String,
+    /// A free-form note; optional, defaults to empty.
+    #[serde(default)]
+    pub note: String,
+    /// The transaction date, ISO `YYYY-MM-DD`.
+    pub date: String,
+    /// `income` or `expense`.
+    #[serde(rename = "type")]
+    pub transaction_type: String,
+}
+
+/// The created transaction, as returned by `POST /transactions`.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct TransactionDto {
+    /// The transaction id (UUID).
+    pub id: String,
+    /// The id of the owning user.
+    pub user_id: String,
+    /// The signed amount in decimal units, e.g. `"-12.34"`.
+    pub amount: String,
+    /// The signed amount in integer cents, e.g. `-1234`.
+    pub amount_cents: i64,
+    /// The category.
+    pub category: String,
+    /// The note.
+    pub note: String,
+    /// The transaction date, `YYYY-MM-DD`.
+    pub date: String,
+    /// `income` or `expense`.
+    #[serde(rename = "type")]
+    pub transaction_type: String,
+}
+
+impl From<&Transaction> for TransactionDto {
+    fn from(transaction: &Transaction) -> Self {
+        Self {
+            id: transaction.id().to_string(),
+            user_id: transaction.user_id().to_string(),
+            amount: transaction.amount().to_string(),
+            amount_cents: transaction.amount().to_cents(),
+            category: transaction.category().as_str().to_string(),
+            note: transaction.note().as_str().to_string(),
+            date: transaction.date().to_string(),
+            transaction_type: transaction.transaction_type().as_str().to_string(),
+        }
+    }
+}
+
+async fn create_transaction(
+    State(state): State<TransactionsState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    // Authentication first: no valid bearer token -> 401 regardless of body.
+    let Some(token) = bearer_token(&headers) else {
+        return error_response(StatusCode::UNAUTHORIZED, "missing bearer token");
+    };
+
+    let request = match serde_json::from_slice::<CreateTransactionBody>(&body) {
+        Ok(body) => CreateTransactionRequest::new(
+            body.amount,
+            body.category,
+            body.note,
+            body.date,
+            body.transaction_type,
+        ),
+        Err(err) => {
+            return error_response(
+                StatusCode::BAD_REQUEST,
+                format!("invalid request body: {err}"),
+            );
+        }
+    };
+
+    match state.service.create(&token, request).await {
+        Ok(transaction) => (
+            StatusCode::CREATED,
+            Json(TransactionDto::from(&transaction)),
+        )
+            .into_response(),
+        Err(err) => match err {
+            TransactionServiceError::Unauthorized => {
+                error_response(StatusCode::UNAUTHORIZED, err.to_string())
+            }
+            TransactionServiceError::Validation(_) => {
+                error_response(StatusCode::BAD_REQUEST, err.to_string())
+            }
+            TransactionServiceError::Storage(_) => {
+                error_response(StatusCode::INTERNAL_SERVER_ERROR, err.to_string())
+            }
+        },
+    }
+}
+
+/// Extracts the token from an `Authorization: Bearer <token>` header.
+fn bearer_token(headers: &HeaderMap) -> Option<String> {
+    let value = headers
+        .get(axum::http::header::AUTHORIZATION)?
+        .to_str()
+        .ok()?;
+    let (scheme, token) = value.split_once(' ')?;
+    if !scheme.eq_ignore_ascii_case("bearer") {
+        return None;
+    }
+    let token = token.trim();
+    if token.is_empty() {
+        None
+    } else {
+        Some(token.to_string())
+    }
+}
+
+/// Builds a JSON error response with the given status.
+fn error_response(status: StatusCode, message: impl Into<String>) -> Response {
+    (
+        status,
+        Json(ErrorResponse {
+            error: message.into(),
+        }),
+    )
+        .into_response()
+}
