@@ -2,7 +2,10 @@
 //!
 //! - `POST /transactions` — create a transaction for the authenticated
 //!   user, returns 201 + the created transaction (401 without a valid
-//!   `Authorization: Bearer` JWT, 400 on an invalid payload).
+//!   `Authorization: Bearer` JWT, 400 on an invalid payload),
+//! - `GET /transactions` — list the authenticated user's own transactions,
+//!   newest first, returns 200 + a JSON array (401 without a valid
+//!   `Authorization: Bearer` JWT).
 
 use std::sync::Arc;
 
@@ -27,10 +30,14 @@ pub struct TransactionsState {
     service: Arc<TransactionService>,
 }
 
-/// Builds the transactions router with `POST /transactions`.
+/// Builds the transactions router with `POST /transactions` and
+/// `GET /transactions`.
 pub fn transactions_router(service: Arc<TransactionService>) -> Router {
     Router::new()
-        .route("/transactions", post(create_transaction))
+        .route(
+            "/transactions",
+            post(create_transaction).get(list_transactions),
+        )
         .with_state(TransactionsState { service })
 }
 
@@ -121,6 +128,31 @@ async fn create_transaction(
             Json(TransactionDto::from(&transaction)),
         )
             .into_response(),
+        Err(err) => match err {
+            TransactionServiceError::Unauthorized => {
+                error_response(StatusCode::UNAUTHORIZED, err.to_string())
+            }
+            TransactionServiceError::Validation(_) => {
+                error_response(StatusCode::BAD_REQUEST, err.to_string())
+            }
+            TransactionServiceError::Storage(_) => {
+                error_response(StatusCode::INTERNAL_SERVER_ERROR, err.to_string())
+            }
+        },
+    }
+}
+
+async fn list_transactions(State(state): State<TransactionsState>, headers: HeaderMap) -> Response {
+    // Authentication first: no valid bearer token -> 401.
+    let Some(token) = bearer_token(&headers) else {
+        return error_response(StatusCode::UNAUTHORIZED, "missing bearer token");
+    };
+
+    match state.service.list(&token).await {
+        Ok(transactions) => {
+            let dtos: Vec<TransactionDto> = transactions.iter().map(TransactionDto::from).collect();
+            (StatusCode::OK, Json(dtos)).into_response()
+        }
         Err(err) => match err {
             TransactionServiceError::Unauthorized => {
                 error_response(StatusCode::UNAUTHORIZED, err.to_string())

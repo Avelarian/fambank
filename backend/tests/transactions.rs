@@ -451,7 +451,7 @@ async fn a_missing_required_field_is_rejected_with_400() {
 // ---------------------------------------------------------------- routing ----
 
 #[tokio::test]
-async fn get_on_transactions_is_not_allowed_yet() {
+async fn get_on_transactions_is_routed_and_requires_a_bearer_token() {
     let (app, _) = app();
     let response = app
         .oneshot(
@@ -463,5 +463,7 @@ async fn get_on_transactions_is_not_allowed_yet() {
         )
         .await
         .unwrap();
-    assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
+    // GET /transactions exists now (covered in tests/transactions_list.rs);
+    // without a token it must be 401, not 405.
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
 }

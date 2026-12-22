@@ -157,6 +157,26 @@ impl TransactionService {
             })?;
         Ok(transaction)
     }
+
+    /// Lists all transactions owned by the bearer-token subject, newest first.
+    ///
+    /// Returns [`TransactionServiceError::Unauthorized`] when the token is
+    /// missing/invalid/expired. The result is sorted by date descending here
+    /// (a stable sort, so the repository's tie-break for equal dates is
+    /// kept) so the newest-first guarantee does not depend on the repository.
+    pub async fn list(&self, token: &str) -> Result<Vec<Transaction>, TransactionServiceError> {
+        let claims = self.authenticate(token)?;
+        let mut transactions = self
+            .transactions
+            .list_for_user(claims.sub())
+            .await
+            .map_err(|e| match e {
+                RepositoryError::Storage(msg) => TransactionServiceError::Storage(msg),
+                other => TransactionServiceError::Storage(other.to_string()),
+            })?;
+        transactions.sort_by_key(|t| std::cmp::Reverse(t.date()));
+        Ok(transactions)
+    }
 }
 
 /// Parses a date in strict ISO `YYYY-MM-DD` form (zero-padded).

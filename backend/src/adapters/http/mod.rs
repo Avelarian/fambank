@@ -8,7 +8,9 @@
 //! and the transaction endpoints
 //!
 //! - `POST /transactions` — create a transaction for the authenticated user
-//!   (201, 401 without a valid bearer JWT, 400 on an invalid payload).
+//!   (201, 401 without a valid bearer JWT, 400 on an invalid payload),
+//! - `GET /transactions` — list the authenticated user's own transactions,
+//!   newest first (200, 401 without a valid bearer JWT).
 
 use std::sync::Arc;
 
