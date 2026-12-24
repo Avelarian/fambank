@@ -13,17 +13,28 @@
 //! `DATABASE_URL` *is* set, a broken connection or migration is a hard
 //! failure.
 
+use std::str::FromStr;
+
 use chrono::NaiveDate;
 use sqlx::postgres::PgPoolOptions;
-use sqlx::PgPool;
+use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
 use fambank_backend::adapters::postgres::{
-    run_migrations, PgTransactionRepository, PgUserRepository,
+    run_migrations, PgCategoryRepository, PgTransactionRepository, PgUserRepository,
 };
-use fambank_backend::domain::transaction::{Category, Money, Note, Transaction, TransactionType};
+use fambank_backend::domain::category::{CategoryId, CategoryRepository, CategoryRepositoryError};
+use fambank_backend::domain::transaction::{Money, Note, Transaction, TransactionType};
 use fambank_backend::domain::user::{Email, PasswordHash, User, UserId};
 use fambank_backend::ports::{RepositoryError, TransactionRepository, UserRepository};
+
+/// Predefined category ids seeded by the categories migration.
+const FOOD_ID: &str = "00000000-0000-0000-0000-000000000001";
+const SALARY_ID: &str = "00000000-0000-0000-0000-000000000009";
+
+fn food_category_id() -> CategoryId {
+    CategoryId::from_str(FOOD_ID).expect("valid UUID")
+}
 
 /// Connects to the database named by `DATABASE_URL` and applies the
 /// migrations. Returns `None` (=> tests skip) when `DATABASE_URL` is unset;
@@ -58,10 +69,21 @@ fn fresh_user(email: Email) -> User {
 }
 
 fn fresh_transaction(user_id: UserId, cents: i64, year: i32, month: u32, day: u32) -> Transaction {
+    fresh_transaction_with_category(user_id, cents, Some(food_category_id()), year, month, day)
+}
+
+fn fresh_transaction_with_category(
+    user_id: UserId,
+    cents: i64,
+    category_id: Option<CategoryId>,
+    year: i32,
+    month: u32,
+    day: u32,
+) -> Transaction {
     Transaction::create(
         user_id,
         Money::from_cents(cents),
-        Category::new("groceries").expect("valid category"),
+        category_id,
         Note::new("note").expect("valid note"),
         NaiveDate::from_ymd_opt(year, month, day).expect("valid date"),
         if cents >= 0 {
@@ -170,6 +192,7 @@ async fn saved_transactions_are_listed_for_their_owner_newest_first() {
     assert_eq!(roundtrip, &newer);
     assert_eq!(roundtrip.user_id(), user.id());
     assert_eq!(roundtrip.amount(), Money::from_cents(5000));
+    assert_eq!(roundtrip.category_id(), Some(food_category_id()));
     assert_eq!(roundtrip.transaction_type(), TransactionType::Income);
     assert_eq!(
         roundtrip.date(),
@@ -243,4 +266,263 @@ async fn saving_a_transaction_for_an_unknown_user_is_a_storage_error() {
         matches!(err, RepositoryError::Storage(_)),
         "foreign-key violations must surface as Storage, got {err:?}"
     );
+}
+
+// ------------------------------------------------- category_id (spec 002 T2) ----
+
+#[tokio::test]
+async fn saving_a_transaction_with_an_unknown_category_id_is_a_storage_error() {
+    let Some(pool) = test_pool().await else {
+        eprintln!("skipping: no Postgres reachable (set DATABASE_URL)");
+        return;
+    };
+    let users = PgUserRepository::new(pool.clone());
+    let transactions = PgTransactionRepository::new(pool);
+    let user = fresh_user(fresh_email());
+    users.save(&user).await.expect("save user");
+
+    let unknown_category = CategoryId::new();
+    let tx = fresh_transaction_with_category(user.id(), -100, Some(unknown_category), 2024, 6, 1);
+    let err = transactions
+        .save(&tx)
+        .await
+        .expect_err("category FK violation must fail");
+    assert!(
+        matches!(err, RepositoryError::Storage(_)),
+        "category_id FK violations must surface as Storage, got {err:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_transaction_without_a_category_roundtrips_as_null() {
+    let Some(pool) = test_pool().await else {
+        eprintln!("skipping: no Postgres reachable (set DATABASE_URL)");
+        return;
+    };
+    let users = PgUserRepository::new(pool.clone());
+    let transactions = PgTransactionRepository::new(pool);
+    let user = fresh_user(fresh_email());
+    users.save(&user).await.expect("save user");
+
+    let tx = fresh_transaction_with_category(user.id(), -100, None, 2024, 6, 1);
+    transactions.save(&tx).await.expect("save transaction");
+
+    let list = transactions
+        .list_for_user(user.id())
+        .await
+        .expect("list transactions");
+    assert_eq!(list, vec![tx]);
+    assert_eq!(list[0].category_id(), None);
+}
+
+#[tokio::test]
+async fn transactions_schema_has_category_id_fk_and_no_free_text_category() {
+    let Some(pool) = test_pool().await else {
+        eprintln!("skipping: no Postgres reachable (set DATABASE_URL)");
+        return;
+    };
+    // The free-text `category` column must be gone.
+    let columns: Vec<String> = sqlx::query_scalar(
+        "SELECT column_name FROM information_schema.columns \
+         WHERE table_name = 'transactions' ORDER BY column_name",
+    )
+    .fetch_all(&pool)
+    .await
+    .expect("columns query");
+    assert!(
+        !columns.iter().any(|c| c == "category"),
+        "the free-text category column must be dropped, got {columns:?}"
+    );
+    assert!(
+        columns.iter().any(|c| c == "category_id"),
+        "category_id column must exist, got {columns:?}"
+    );
+
+    // category_id must be nullable (uncategorized transactions) ...
+    let nullable: Option<String> = sqlx::query_scalar(
+        "SELECT is_nullable FROM information_schema.columns \
+         WHERE table_name = 'transactions' AND column_name = 'category_id'",
+    )
+    .fetch_optional(&pool)
+    .await
+    .expect("nullable query")
+    .expect("category_id column exists");
+    assert_eq!(nullable.as_deref(), Some("YES"));
+
+    // ... and reference categories(id) with ON DELETE RESTRICT.
+    let fk: Option<(String, String)> = sqlx::query_as(
+        "SELECT rc.delete_rule, kcu.column_name \
+         FROM information_schema.table_constraints tc \
+         JOIN information_schema.referential_constraints rc \
+           ON tc.constraint_name = rc.constraint_name \
+         JOIN information_schema.key_column_usage kcu \
+           ON tc.constraint_name = kcu.constraint_name \
+         WHERE tc.table_name = 'transactions' AND tc.constraint_type = 'FOREIGN KEY' \
+           AND kcu.column_name = 'category_id'",
+    )
+    .fetch_optional(&pool)
+    .await
+    .expect("fk query");
+    let (delete_rule, column) = fk.expect("category_id must have a foreign key");
+    assert_eq!(column, "category_id");
+    assert_eq!(
+        delete_rule, "RESTRICT",
+        "deleting a referenced category must be blocked"
+    );
+}
+
+#[tokio::test]
+async fn deleting_a_category_referenced_by_transactions_is_blocked() {
+    let Some(pool) = test_pool().await else {
+        eprintln!("skipping: no Postgres reachable (set DATABASE_URL)");
+        return;
+    };
+    let users = PgUserRepository::new(pool.clone());
+    let transactions = PgTransactionRepository::new(pool.clone());
+    let categories = PgCategoryRepository::new(pool);
+    let user = fresh_user(fresh_email());
+    users.save(&user).await.expect("save user");
+
+    let tx = fresh_transaction_with_category(user.id(), -100, Some(food_category_id()), 2024, 6, 1);
+    transactions.save(&tx).await.expect("save transaction");
+
+    let err = categories
+        .delete(food_category_id())
+        .await
+        .expect_err("deleting a referenced category must fail");
+    assert!(
+        matches!(err, CategoryRepositoryError::Storage(_)),
+        "FK violation must surface as Storage, got {err:?}"
+    );
+
+    // The category and the transaction are both still there.
+    let category = categories
+        .find_by_id(food_category_id())
+        .await
+        .expect("find category")
+        .expect("category must still exist");
+    assert_eq!(category.id(), food_category_id());
+    let list = transactions
+        .list_for_user(user.id())
+        .await
+        .expect("list transactions");
+    assert_eq!(list, vec![tx]);
+}
+
+#[tokio::test]
+async fn the_category_id_migration_backfills_legacy_categories_case_insensitively() {
+    let Some(pool) = test_pool().await else {
+        eprintln!("skipping: no Postgres reachable (set DATABASE_URL)");
+        return;
+    };
+    // Replay the legacy (pre-T2) schema plus the T2 migration inside a
+    // transaction that is rolled back at the end, so the shared test
+    // database is left untouched.
+    let mut tx = pool.begin().await.expect("begin transaction");
+
+    // Recreate the legacy shape: free-text category, no category_id.
+    sqlx::query("ALTER TABLE transactions DROP COLUMN category_id")
+        .execute(&mut *tx)
+        .await
+        .expect("drop category_id");
+    sqlx::query("ALTER TABLE transactions ADD COLUMN category TEXT NOT NULL DEFAULT ''")
+        .execute(&mut *tx)
+        .await
+        .expect("add legacy category");
+
+    let user_id = UserId::new().as_uuid();
+    sqlx::query(
+        "INSERT INTO users (id, email, password_hash, created_at) \
+         VALUES ($1, $2, $3, $4)",
+    )
+    .bind(user_id)
+    .bind(format!("legacy-{}@example.com", Uuid::new_v4()))
+    .bind("$argon2id$v=19$hash")
+    .bind(1_700_000_000_i64)
+    .execute(&mut *tx)
+    .await
+    .expect("insert legacy user");
+
+    // Legacy rows: mixed-case matches of predefined names + an unmatched one.
+    let legacy_rows = [
+        ("food", Some(FOOD_ID)),        // lowercase match
+        ("FOOD", Some(FOOD_ID)),        // uppercase match
+        ("  Salary ", Some(SALARY_ID)), // padded income match
+        ("video-games", None),          // no predefined match -> NULL
+    ];
+    for (i, (category, _)) in legacy_rows.iter().enumerate() {
+        sqlx::query(
+            "INSERT INTO transactions (id, user_id, amount_cents, category, note, date, type) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7)",
+        )
+        .bind(Uuid::new_v4())
+        .bind(user_id)
+        .bind(-(i as i64 + 1) * 100)
+        .bind(*category)
+        .bind("legacy note")
+        .bind(NaiveDate::from_ymd_opt(2024, 1, i as u32 + 1).unwrap())
+        .bind("expense")
+        .execute(&mut *tx)
+        .await
+        .expect("insert legacy transaction");
+    }
+
+    // Apply the real T2 migration file verbatim.
+    let migration_path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/migrations/20250103000000_transactions_category_id.sql"
+    );
+    let migration_sql = std::fs::read_to_string(migration_path).expect("migration file exists");
+    sqlx::raw_sql(&migration_sql)
+        .execute(&mut *tx)
+        .await
+        .expect("T2 migration must apply on the legacy schema");
+
+    // The migration dropped the free-text column inside this transaction.
+    let columns: Vec<String> = sqlx::query_scalar(
+        "SELECT column_name FROM information_schema.columns \
+         WHERE table_name = 'transactions' AND column_name IN ('category', 'category_id')",
+    )
+    .fetch_all(&mut *tx)
+    .await
+    .expect("columns query");
+    assert_eq!(columns, vec!["category_id".to_string()]);
+
+    let rows = sqlx::query(
+        "SELECT category_id FROM transactions WHERE user_id = $1 ORDER BY amount_cents",
+    )
+    .bind(user_id)
+    .fetch_all(&mut *tx)
+    .await
+    .expect("select backfilled category_id");
+    let mapped: Vec<Option<String>> = rows
+        .iter()
+        .map(|row| {
+            let id: Option<Uuid> = row.try_get("category_id").expect("category_id column");
+            id.map(|u| u.to_string())
+        })
+        .collect();
+    // Ordered by amount_cents ASC: -400 (video-games), -300 (  Salary ), -200 (FOOD), -100 (food).
+    assert_eq!(
+        mapped,
+        vec![
+            None,
+            Some(SALARY_ID.to_string()),
+            Some(FOOD_ID.to_string()),
+            Some(FOOD_ID.to_string()),
+        ],
+        "case-insensitive backfill against predefined categories, NULL when unmatched"
+    );
+
+    tx.rollback().await.expect("rollback replay transaction");
+
+    // After rollback the real schema is intact: category_id still there.
+    let columns: Vec<String> = sqlx::query_scalar(
+        "SELECT column_name FROM information_schema.columns \
+         WHERE table_name = 'transactions' AND column_name IN ('category', 'category_id')",
+    )
+    .fetch_all(&pool)
+    .await
+    .expect("columns query");
+    assert_eq!(columns, vec!["category_id".to_string()]);
 }

@@ -139,11 +139,15 @@ async fn get_json(app: &Router, token: Option<&str>) -> (StatusCode, Value) {
     (status, json)
 }
 
-fn payload(date: &str, category: &str, amount: f64, transaction_type: &str) -> Value {
+/// Predefined category ids seeded by the categories migration.
+const FOOD_ID: &str = "00000000-0000-0000-0000-000000000001";
+const SALARY_ID: &str = "00000000-0000-0000-0000-000000000009";
+
+fn payload(date: &str, category_id: Option<&str>, amount: f64, transaction_type: &str) -> Value {
     json!({
         "amount": amount,
-        "category": category,
-        "note": format!("note for {category}"),
+        "category_id": category_id,
+        "note": format!("note for {}", category_id.unwrap_or("uncategorized")),
         "date": date,
         "type": transaction_type,
     })
@@ -163,7 +167,7 @@ async fn get_returns_only_the_callers_transactions_newest_first() {
         create_transaction(
             &app,
             &token_a,
-            payload("2025-01-15", "groceries", 10.0, "expense")
+            payload("2025-01-15", Some(FOOD_ID), 10.0, "expense")
         )
         .await,
         StatusCode::CREATED
@@ -172,7 +176,7 @@ async fn get_returns_only_the_callers_transactions_newest_first() {
         create_transaction(
             &app,
             &token_a,
-            payload("2025-03-01", "salary", 2500.0, "income")
+            payload("2025-03-01", Some(SALARY_ID), 2500.0, "income")
         )
         .await,
         StatusCode::CREATED
@@ -181,7 +185,7 @@ async fn get_returns_only_the_callers_transactions_newest_first() {
         create_transaction(
             &app,
             &token_a,
-            payload("2025-02-10", "rent", 900.0, "expense")
+            payload("2025-02-10", None, 900.0, "expense")
         )
         .await,
         StatusCode::CREATED
@@ -190,7 +194,7 @@ async fn get_returns_only_the_callers_transactions_newest_first() {
         create_transaction(
             &app,
             &token_b,
-            payload("2025-03-05", "other-user", 1.0, "expense")
+            payload("2025-03-05", Some(FOOD_ID), 1.0, "expense")
         )
         .await,
         StatusCode::CREATED
@@ -211,17 +215,19 @@ async fn get_returns_only_the_callers_transactions_newest_first() {
         assert_eq!(entry["id"].as_str().unwrap().len(), 36);
         assert!(entry["amount"].is_string());
         assert!(entry["amount_cents"].is_i64());
-        assert!(entry["category"].is_string());
+        assert!(entry["category_id"].is_string() || entry["category_id"].is_null());
         assert!(entry["note"].is_string());
         assert!(entry["type"].is_string());
     }
-    assert_eq!(list[0]["category"], "salary");
+    assert_eq!(list[0]["category_id"], SALARY_ID);
     assert_eq!(list[0]["type"], "income");
     assert_eq!(list[0]["amount"], "2500.00");
     assert_eq!(list[0]["amount_cents"], 250000);
-    assert_eq!(list[1]["category"], "rent");
+    // The middle transaction was created without a category_id: null in the DTO.
+    assert_eq!(list[1]["category_id"], Value::Null);
     assert_eq!(list[1]["amount"], "-900.00");
     assert_eq!(list[1]["amount_cents"], -90000);
+    assert_eq!(list[2]["category_id"], FOOD_ID);
 
     // The other user sees only their own transaction.
     let (status, body) = get_json(&app, Some(&token_b)).await;
@@ -229,7 +235,7 @@ async fn get_returns_only_the_callers_transactions_newest_first() {
     let list = body.as_array().unwrap();
     assert_eq!(list.len(), 1);
     assert_eq!(list[0]["user_id"], user_b);
-    assert_eq!(list[0]["category"], "other-user");
+    assert_eq!(list[0]["category_id"], FOOD_ID);
 }
 
 #[tokio::test]

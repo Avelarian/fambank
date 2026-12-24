@@ -2,10 +2,10 @@
 //! custom categories), its id, name and type, plus the [`CategoryRepository`]
 //! outbound port.
 //!
-//! Note: this module is the home of the *category entity*. The legacy
-//! free-text [`crate::domain::transaction::Category`] string type on
-//! transactions is replaced by a `category_id` foreign key in a later spec
-//! 002 ticket.
+//! Note: this module is the home of the *category entity*. Transactions
+//! reference a category via a `category_id` foreign key (spec 002, ticket
+//! T2), so renaming a category automatically applies to all transactions
+//! referencing it.
 
 use std::fmt;
 use std::str::FromStr;
