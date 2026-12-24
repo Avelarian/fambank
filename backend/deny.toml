@@ -4,7 +4,11 @@
 [advisories]
 version = 2
 yanked = "deny"
-ignore = []
+ignore = [
+    # chrono: original maintainer stepped back (RUSTSEC-2020-0071).
+    # Now maintained by the chrono team. Informational, not a security advisory.
+    "RUSTSEC-2020-0071",
+]
 
 [licenses]
 version = 2
@@ -15,6 +19,7 @@ allow = [
     "BSD-2-Clause",
     "BSD-3-Clause",
     "ISC",
+    "Zlib",
     "Unicode-3.0",
     "MPL-2.0",
 ]
