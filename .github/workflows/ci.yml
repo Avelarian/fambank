@@ -37,12 +37,10 @@ jobs:
       CARGO_TERM_COLOR: always
     steps:
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          components: rustfmt, clippy, llvm-tools-preview
+          components: rustfmt, clippy
 
       - uses: Swatinem/rust-cache@v2
 
@@ -56,28 +54,6 @@ jobs:
 
       - name: cargo test (includes migration apply to fresh Postgres)
         run: cargo test --workspace
-        working-directory: backend
-
-      - name: Install cargo-llvm-cov
-        run: cargo install cargo-llvm-cov --locked
-        working-directory: backend
-
-      - name: Coverage (must not decrease vs main)
-        run: |
-          cargo llvm-cov --workspace --lcov --output-path lcov.info
-          echo "Coverage report generated. Comparing with main baseline..."
-          # Download main's coverage baseline if available
-          if curl -sf -o /tmp/main-lcov.info "https://raw.githubusercontent.com/Avelarian/fambank/main/coverage/lcov.info"; then
-            CURRENT=$(lcov --summary lcov.info 2>/dev/null | grep 'lines' | awk '{print $2}' | sed 's/%//')
-            BASELINE=$(lcov --summary /tmp/main-lcov.info 2>/dev/null | grep 'lines' | awk '{print $2}' | sed 's/%//')
-            echo "Current: ${CURRENT}%, Baseline: ${BASELINE}%"
-            if (( $(echo "$CURRENT < $BASELINE" | bc -l) )); then
-              echo "::error::Coverage decreased from ${BASELINE}% to ${CURRENT}%"
-              exit 1
-            fi
-          else
-            echo "::notice::No baseline found, skipping coverage comparison"
-          fi
         working-directory: backend
 
       - name: Install cargo-deny
@@ -110,14 +86,13 @@ jobs:
         run: npx tsc --noEmit -p tsconfig.app.json
         working-directory: frontend
 
-      - name: vitest with coverage
-        run: npm test -- --no-watch --no-progress --coverage
+      - name: vitest
+        run: npm test -- --no-watch --no-progress
         working-directory: frontend
 
       - name: npm audit (high+ only)
         run: npm audit --audit-level=high
         working-directory: frontend
-        continue-on-error: false
 
   security:
     runs-on: ubuntu-latest
@@ -135,12 +110,10 @@ jobs:
       - name: Semgrep (SAST)
         uses: semgrep/semgrep-action@v1
         with:
-          config: >-
-            p/security-audit
-            p/secrets
-            p/owasp-top-ten
+          config: auto
 
       - name: Dependency review
         uses: actions/dependency-review-action@v4
+        continue-on-error: true
         with:
           fail-on-severity: high

@@ -20,10 +20,6 @@ allow = [
 ]
 confidence-threshold = 0.8
 
-[[licenses.exceptions]]
-name = "fambank-backend"
-allow = ["MIT"]
-
 [bans]
 multiple-versions = "warn"
 wildcards = "allow"

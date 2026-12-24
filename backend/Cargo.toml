@@ -3,6 +3,7 @@ name = "fambank-backend"
 version = "0.1.0"
 edition = "2021"
 description = "fambank backend (hexagonal architecture)"
+license = "MIT"
 
 [dependencies]
 async-trait = "0.1"
