@@ -21,6 +21,7 @@ spec_id: "002"
 ## T3: Category management REST endpoints
 
 - scope: backend/src/adapters/http/**, backend/src/application/**, backend/src/domain/**, backend/src/adapters/postgres/**, backend/src/main.rs, backend/tests/**
+- zone: backend-api
 - blocked_by: [T1, T2]
 - checks: [backend]
 - done_when: GET /categories returns all categories (predefined + custom) with 200. POST /categories creates a custom category with 201, rejects duplicate names with 409. PUT /categories/{id} renames a category with 200 (transactions referencing it automatically show the new name via FK). DELETE /categories/{id} returns 204 if unreferenced, 409 if transactions reference it. All endpoints require valid JWT (401 without). All endpoints have integration tests. `cargo test` passes.
@@ -28,6 +29,8 @@ spec_id: "002"
 ## T4: Metrics REST endpoints with MonthlySummary
 
 - scope: backend/src/domain/**, backend/src/adapters/postgres/**, backend/src/application/**, backend/src/adapters/http/**, backend/src/main.rs, backend/tests/**, backend/migrations/**
+- zone: backend-feature
+- requires_new_file: [backend/migrations/*.sql]
 - blocked_by: [T2]
 - checks: [backend]
 - done_when: MonthlySummary table (user_id, month, category_id, total_cents, transaction_count) created by migration. Summary updated atomically on transaction create/delete. GET /metrics/spending-by-category?month=YYYY-MM returns per-category totals with 200. GET /metrics/savings-rate?month=YYYY-MM returns income, expenses, net (€ and %). GET /metrics/monthly-overview?month=YYYY-MM returns income, expenses, net, count. GET /metrics/category-trends?category_id={id}&months={n} returns monthly totals for the category. All endpoints require valid JWT (401 without). All endpoints scope data to the authenticated user. All endpoints have integration tests. `cargo test` passes.
@@ -35,6 +38,7 @@ spec_id: "002"
 ## T5: Frontend category management page
 
 - scope: frontend/src/app/**
+- zone: frontend-feature
 - blocked_by: [T3]
 - checks: [backend, frontend]
 - done_when: /categories route displays all categories in a list. Users can create a custom category via a form (name + type). Users can rename any category inline (click to edit, save on blur/enter). DELETE button shown but disabled with tooltip when category is referenced. All API calls include the JWT bearer token. Page is guard-protected (redirects to /login without token). Component has unit tests. `npm test` passes.
@@ -42,6 +46,7 @@ spec_id: "002"
 ## T6: Frontend metrics dashboard page
 
 - scope: frontend/src/app/**
+- zone: frontend-feature
 - blocked_by: [T4]
 - checks: [backend, frontend]
 - done_when: /metrics route displays a month selector (defaults to current month). Spending-by-category shows a breakdown list with € amounts and percentages. Savings rate shows income, expenses, net € and savings %. Monthly overview shows summary cards. Category trends shows a per-category monthly comparison. All data fetched from the metrics API with JWT. Page is guard-protected. Component has unit tests. `npm test` passes.
