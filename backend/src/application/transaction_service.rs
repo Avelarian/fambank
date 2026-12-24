@@ -13,8 +13,9 @@ use std::sync::Arc;
 
 use chrono::NaiveDate;
 
+use crate::domain::category::CategoryId;
 use crate::domain::claims::Claims;
-use crate::domain::transaction::{Category, Money, Note, Transaction, TransactionType};
+use crate::domain::transaction::{Money, Note, Transaction, TransactionType};
 use crate::ports::{Clock, RepositoryError, TokenIssuer, TransactionRepository};
 
 /// A request to create a transaction. The fields are still unvalidated wire
@@ -24,8 +25,9 @@ pub struct CreateTransactionRequest {
     /// The amount in major units (e.g. `12.34`). Must be positive and have
     /// at most two decimal places; the sign is derived from the type.
     pub amount: f64,
-    /// The category (non-empty, at most [`CATEGORY_MAX_LEN`](crate::domain::transaction::CATEGORY_MAX_LEN) chars).
-    pub category: String,
+    /// The id of the category (UUID), or `None` for an uncategorized
+    /// transaction.
+    pub category_id: Option<String>,
     /// A free-form note (may be empty).
     pub note: String,
     /// The transaction date in ISO format (`YYYY-MM-DD`).
@@ -38,14 +40,14 @@ impl CreateTransactionRequest {
     /// Creates a creation request from raw wire values.
     pub fn new(
         amount: f64,
-        category: String,
+        category_id: Option<String>,
         note: String,
         date: String,
         transaction_type: String,
     ) -> Self {
         Self {
             amount,
-            category,
+            category_id,
             note,
             date,
             transaction_type,
@@ -60,7 +62,7 @@ pub enum TransactionServiceError {
     /// The bearer token is missing, malformed, has a bad signature or is
     /// expired. A single variant so callers cannot distinguish the causes.
     Unauthorized,
-    /// The request failed validation (bad amount, category, note, date or type).
+    /// The request failed validation (bad amount, category id, note, date or type).
     Validation(String),
     /// An unexpected infrastructure failure.
     Storage(String),
@@ -124,8 +126,14 @@ impl TransactionService {
         let user_id = claims.sub();
 
         let cents = amount_to_cents(request.amount).map_err(TransactionServiceError::Validation)?;
-        let category = Category::new(&request.category)
-            .map_err(|e| TransactionServiceError::Validation(e.to_string()))?;
+        let category_id = request
+            .category_id
+            .as_deref()
+            .map(|raw| {
+                CategoryId::from_str(raw)
+                    .map_err(|e| TransactionServiceError::Validation(e.to_string()))
+            })
+            .transpose()?;
         let note = Note::new(&request.note)
             .map_err(|e| TransactionServiceError::Validation(e.to_string()))?;
         let date = parse_date(&request.date).map_err(TransactionServiceError::Validation)?;
@@ -141,7 +149,7 @@ impl TransactionService {
         let transaction = Transaction::create(
             user_id,
             signed_amount,
-            category,
+            category_id,
             note,
             date,
             transaction_type,

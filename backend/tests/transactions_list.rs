@@ -139,11 +139,16 @@ async fn get_json(app: &Router, token: Option<&str>) -> (StatusCode, Value) {
     (status, json)
 }
 
-fn payload(date: &str, category: &str, amount: f64, transaction_type: &str) -> Value {
+/// The predefined `Food` / `Salary` category ids seeded by the migrations.
+const FOOD_CATEGORY_ID: &str = "00000000-0000-0000-0000-000000000001";
+const SALARY_CATEGORY_ID: &str = "00000000-0000-0000-0000-000000000009";
+const OTHER_CATEGORY_ID: &str = "00000000-0000-0000-0000-000000000008";
+
+fn payload(date: &str, category_id: &str, amount: f64, transaction_type: &str) -> Value {
     json!({
         "amount": amount,
-        "category": category,
-        "note": format!("note for {category}"),
+        "category_id": category_id,
+        "note": format!("note for {category_id}"),
         "date": date,
         "type": transaction_type,
     })
@@ -163,7 +168,7 @@ async fn get_returns_only_the_callers_transactions_newest_first() {
         create_transaction(
             &app,
             &token_a,
-            payload("2025-01-15", "groceries", 10.0, "expense")
+            payload("2025-01-15", FOOD_CATEGORY_ID, 10.0, "expense")
         )
         .await,
         StatusCode::CREATED
@@ -172,7 +177,7 @@ async fn get_returns_only_the_callers_transactions_newest_first() {
         create_transaction(
             &app,
             &token_a,
-            payload("2025-03-01", "salary", 2500.0, "income")
+            payload("2025-03-01", SALARY_CATEGORY_ID, 2500.0, "income")
         )
         .await,
         StatusCode::CREATED
@@ -181,7 +186,7 @@ async fn get_returns_only_the_callers_transactions_newest_first() {
         create_transaction(
             &app,
             &token_a,
-            payload("2025-02-10", "rent", 900.0, "expense")
+            payload("2025-02-10", OTHER_CATEGORY_ID, 900.0, "expense")
         )
         .await,
         StatusCode::CREATED
@@ -190,7 +195,7 @@ async fn get_returns_only_the_callers_transactions_newest_first() {
         create_transaction(
             &app,
             &token_b,
-            payload("2025-03-05", "other-user", 1.0, "expense")
+            payload("2025-03-05", FOOD_CATEGORY_ID, 1.0, "expense")
         )
         .await,
         StatusCode::CREATED
@@ -211,15 +216,19 @@ async fn get_returns_only_the_callers_transactions_newest_first() {
         assert_eq!(entry["id"].as_str().unwrap().len(), 36);
         assert!(entry["amount"].is_string());
         assert!(entry["amount_cents"].is_i64());
-        assert!(entry["category"].is_string());
+        assert!(
+            entry["category_id"].is_string() || entry["category_id"].is_null(),
+            "category_id must be a UUID string or null, got {}",
+            entry["category_id"]
+        );
         assert!(entry["note"].is_string());
         assert!(entry["type"].is_string());
     }
-    assert_eq!(list[0]["category"], "salary");
+    assert_eq!(list[0]["category_id"], SALARY_CATEGORY_ID);
     assert_eq!(list[0]["type"], "income");
     assert_eq!(list[0]["amount"], "2500.00");
     assert_eq!(list[0]["amount_cents"], 250000);
-    assert_eq!(list[1]["category"], "rent");
+    assert_eq!(list[1]["category_id"], OTHER_CATEGORY_ID);
     assert_eq!(list[1]["amount"], "-900.00");
     assert_eq!(list[1]["amount_cents"], -90000);
 
@@ -229,7 +238,7 @@ async fn get_returns_only_the_callers_transactions_newest_first() {
     let list = body.as_array().unwrap();
     assert_eq!(list.len(), 1);
     assert_eq!(list[0]["user_id"], user_b);
-    assert_eq!(list[0]["category"], "other-user");
+    assert_eq!(list[0]["category_id"], FOOD_CATEGORY_ID);
 }
 
 #[tokio::test]

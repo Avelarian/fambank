@@ -6,6 +6,7 @@ use std::str::FromStr;
 use chrono::NaiveDate;
 use uuid::Uuid;
 
+use crate::domain::category::CategoryId;
 use crate::domain::user::UserId;
 
 /// Unique identifier of a transaction.
@@ -142,52 +143,6 @@ impl fmt::Display for Money {
     }
 }
 
-/// Maximum accepted length of a category.
-pub const CATEGORY_MAX_LEN: usize = 64;
-
-/// A transaction category, e.g. `groceries`.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct Category(String);
-
-impl Category {
-    /// Validates a category: non-empty, at most [`CATEGORY_MAX_LEN`] chars.
-    pub fn new(value: impl Into<String>) -> Result<Self, CategoryError> {
-        let value = value.into();
-        if value.is_empty() {
-            return Err(CategoryError::Empty);
-        }
-        if value.len() > CATEGORY_MAX_LEN {
-            return Err(CategoryError::TooLong);
-        }
-        Ok(Self(value))
-    }
-
-    /// Returns the category as a string slice.
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-/// Errors that can occur while validating a [`Category`].
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum CategoryError {
-    /// The category is empty.
-    Empty,
-    /// The category exceeds [`CATEGORY_MAX_LEN`] chars.
-    TooLong,
-}
-
-impl fmt::Display for CategoryError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Empty => f.write_str("category must not be empty"),
-            Self::TooLong => write!(f, "category must not exceed {CATEGORY_MAX_LEN} characters"),
-        }
-    }
-}
-
-impl std::error::Error for CategoryError {}
-
 /// Maximum accepted length of a note.
 pub const NOTE_MAX_LEN: usize = 500;
 
@@ -251,12 +206,15 @@ impl fmt::Display for TransactionError {
 impl std::error::Error for TransactionError {}
 
 /// A transaction aggregate: money in or out, owned by a user.
+///
+/// The transaction is linked to a [`Category`](crate::domain::category::Category)
+/// via `category_id` (foreign key), or left uncategorized (`None`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Transaction {
     id: TransactionId,
     user_id: UserId,
     amount: Money,
-    category: Category,
+    category_id: Option<CategoryId>,
     note: Note,
     date: NaiveDate,
     transaction_type: TransactionType,
@@ -266,12 +224,12 @@ impl Transaction {
     /// Creates a new transaction with a freshly generated id.
     ///
     /// The amount must be non-zero; income is a positive amount and
-    /// expense a negative one.
+    /// expense a negative one. `category_id` may be `None` (uncategorized).
     #[allow(clippy::too_many_arguments)]
     pub fn create(
         user_id: UserId,
         amount: Money,
-        category: Category,
+        category_id: Option<CategoryId>,
         note: Note,
         date: NaiveDate,
         transaction_type: TransactionType,
@@ -283,7 +241,7 @@ impl Transaction {
             TransactionId::new(),
             user_id,
             amount,
-            category,
+            category_id,
             note,
             date,
             transaction_type,
@@ -299,7 +257,7 @@ impl Transaction {
         id: TransactionId,
         user_id: UserId,
         amount: Money,
-        category: Category,
+        category_id: Option<CategoryId>,
         note: Note,
         date: NaiveDate,
         transaction_type: TransactionType,
@@ -308,7 +266,7 @@ impl Transaction {
             id,
             user_id,
             amount,
-            category,
+            category_id,
             note,
             date,
             transaction_type,
@@ -330,9 +288,12 @@ impl Transaction {
         self.amount
     }
 
-    /// The category.
-    pub fn category(&self) -> &Category {
-        &self.category
+    /// The id of the category this transaction belongs to, if any.
+    ///
+    /// Renaming the referenced category automatically applies to this
+    /// transaction because the link is by id, not by name.
+    pub fn category_id(&self) -> Option<CategoryId> {
+        self.category_id
     }
 
     /// The note.

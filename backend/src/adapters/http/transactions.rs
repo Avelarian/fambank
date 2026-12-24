@@ -47,8 +47,10 @@ pub struct CreateTransactionBody {
     /// The amount in major units (e.g. `12.34`); must be positive — the sign
     /// is derived from `type`.
     pub amount: f64,
-    /// The category, e.g. `groceries`.
-    pub category: String,
+    /// The id (UUID) of the category this transaction belongs to; optional,
+    /// omitted/`null` means uncategorized.
+    #[serde(default)]
+    pub category_id: Option<String>,
     /// A free-form note; optional, defaults to empty.
     #[serde(default)]
     pub note: String,
@@ -70,8 +72,8 @@ pub struct TransactionDto {
     pub amount: String,
     /// The signed amount in integer cents, e.g. `-1234`.
     pub amount_cents: i64,
-    /// The category.
-    pub category: String,
+    /// The id (UUID) of the category, or `null` when uncategorized.
+    pub category_id: Option<String>,
     /// The note.
     pub note: String,
     /// The transaction date, `YYYY-MM-DD`.
@@ -88,7 +90,7 @@ impl From<&Transaction> for TransactionDto {
             user_id: transaction.user_id().to_string(),
             amount: transaction.amount().to_string(),
             amount_cents: transaction.amount().to_cents(),
-            category: transaction.category().as_str().to_string(),
+            category_id: transaction.category_id().map(|id| id.to_string()),
             note: transaction.note().as_str().to_string(),
             date: transaction.date().to_string(),
             transaction_type: transaction.transaction_type().as_str().to_string(),
@@ -109,7 +111,7 @@ async fn create_transaction(
     let request = match serde_json::from_slice::<CreateTransactionBody>(&body) {
         Ok(body) => CreateTransactionRequest::new(
             body.amount,
-            body.category,
+            body.category_id,
             body.note,
             body.date,
             body.transaction_type,
