@@ -5,9 +5,10 @@
 version = 2
 yanked = "deny"
 ignore = [
-    # chrono: original maintainer stepped back (RUSTSEC-2020-0071).
-    # Now maintained by the chrono team. Informational, not a security advisory.
-    "RUSTSEC-2020-0071",
+    # chrono unmaintained (RUSTSEC-2026-0543): the chrono crate is deprecated.
+    # No safe upgrade available. Alternatives: jiff, time.
+    # TODO: plan migration away from chrono. Tracked as tech debt.
+    "RUSTSEC-2026-0543",
 ]
 
 [licenses]
@@ -21,7 +22,6 @@ allow = [
     "ISC",
     "Zlib",
     "Unicode-3.0",
-    "MPL-2.0",
 ]
 confidence-threshold = 0.8
 
