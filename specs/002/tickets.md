@@ -21,7 +21,7 @@ spec_id: "002"
 ## T3: Category management REST endpoints
 
 - scope: backend/src/adapters/http/**, backend/src/application/**, backend/src/domain/**, backend/src/adapters/postgres/**, backend/src/main.rs, backend/tests/**
-- blocked_by: [T1]
+- blocked_by: [T1, T2]
 - checks: [backend]
 - done_when: GET /categories returns all categories (predefined + custom) with 200. POST /categories creates a custom category with 201, rejects duplicate names with 409. PUT /categories/{id} renames a category with 200 (transactions referencing it automatically show the new name via FK). DELETE /categories/{id} returns 204 if unreferenced, 409 if transactions reference it. All endpoints require valid JWT (401 without). All endpoints have integration tests. `cargo test` passes.
 
