@@ -1,9 +1,11 @@
 //! Postgres adapter: implements the repository ports against a real
 //! Postgres database, and applies the SQL migrations in `migrations/`.
 
+mod category_repo;
 mod transaction_repo;
 mod user_repo;
 
+pub use category_repo::PgCategoryRepository;
 pub use transaction_repo::PgTransactionRepository;
 pub use user_repo::PgUserRepository;
 
