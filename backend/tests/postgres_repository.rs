@@ -391,8 +391,8 @@ async fn deleting_a_category_referenced_by_transactions_is_blocked() {
         .await
         .expect_err("deleting a referenced category must fail");
     assert!(
-        matches!(err, CategoryRepositoryError::Storage(_)),
-        "FK violation must surface as Storage, got {err:?}"
+        matches!(err, CategoryRepositoryError::ReferencedByTransactions),
+        "the ON DELETE RESTRICT FK violation must surface as ReferencedByTransactions, got {err:?}"
     );
 
     // The category and the transaction are both still there.

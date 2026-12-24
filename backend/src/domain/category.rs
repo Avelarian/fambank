@@ -259,6 +259,10 @@ pub enum CategoryRepositoryError {
     NotFound,
     /// A category with the same name already exists.
     DuplicateName,
+    /// The category is still referenced by transactions (the
+    /// `transactions.category_id` foreign key is `ON DELETE RESTRICT`), so it
+    /// cannot be deleted.
+    ReferencedByTransactions,
     /// Any other storage failure.
     Storage(String),
 }
@@ -268,6 +272,9 @@ impl fmt::Display for CategoryRepositoryError {
         match self {
             Self::NotFound => f.write_str("category not found"),
             Self::DuplicateName => f.write_str("a category with this name already exists"),
+            Self::ReferencedByTransactions => {
+                f.write_str("category is referenced by transactions and cannot be deleted")
+            }
             Self::Storage(msg) => write!(f, "storage error: {msg}"),
         }
     }
@@ -305,6 +312,8 @@ pub trait CategoryRepository: Send + Sync {
     async fn update(&self, category: &Category) -> Result<(), CategoryRepositoryError>;
 
     /// Deletes a category by id. Returns [`CategoryRepositoryError::NotFound`]
-    /// when the id is unknown.
+    /// when the id is unknown and
+    /// [`CategoryRepositoryError::ReferencedByTransactions`] when transactions
+    /// still reference it (enforced by the `ON DELETE RESTRICT` foreign key).
     async fn delete(&self, id: CategoryId) -> Result<(), CategoryRepositoryError>;
 }

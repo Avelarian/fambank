@@ -5,12 +5,25 @@
 //! - `POST /auth/login` — verify credentials, returns 200 + JWT (401 on
 //!   wrong credentials),
 //!
-//! and the transaction endpoints
+//! the transaction endpoints
 //!
 //! - `POST /transactions` — create a transaction for the authenticated user
 //!   (201, 401 without a valid bearer JWT, 400 on an invalid payload),
 //! - `GET /transactions` — list the authenticated user's own transactions,
-//!   newest first (200, 401 without a valid bearer JWT).
+//!   newest first (200, 401 without a valid bearer JWT),
+//!
+//! and the category management endpoints (spec 002, ticket T3)
+//!
+//! - `GET /categories` — list all categories, predefined + custom (200, 401
+//!   without a valid bearer JWT),
+//! - `POST /categories` — create a custom category (201, 409 on a duplicate
+//!   name, 400 on an invalid payload, 401 without a valid bearer JWT),
+//! - `PUT /categories/{id}` — rename a category; transactions referencing it
+//!   automatically show the new name via the foreign key (200, 404 on an
+//!   unknown id, 409 on a duplicate name, 401 without a valid bearer JWT),
+//! - `DELETE /categories/{id}` — delete a category (204 when unreferenced, 409
+//!   when transactions reference it, 404 on an unknown id, 401 without a
+//!   valid bearer JWT).
 
 use std::sync::Arc;
 
@@ -24,10 +37,15 @@ use serde::{Deserialize, Serialize};
 use crate::application::auth_service::{
     AuthError, AuthService, AuthSession, LoginRequest, RegisterRequest,
 };
+use crate::application::category_service::CategoryService;
 use crate::application::transaction_service::TransactionService;
 
+mod categories;
 mod transactions;
 
+pub use categories::{
+    categories_router, CategoriesState, CategoryDto, CreateCategoryBody, RenameCategoryBody,
+};
 pub use transactions::{transactions_router, CreateTransactionBody, TransactionDto};
 
 /// Body of `POST /auth/register`.
@@ -99,12 +117,17 @@ pub fn auth_router(auth: Arc<AuthService>) -> Router {
         .with_state(auth)
 }
 
-/// Builds the whole application router: auth endpoints plus the transaction
-/// endpoints.
-pub fn app_router(auth: Arc<AuthService>, transactions: Arc<TransactionService>) -> Router {
+/// Builds the whole application router: auth endpoints, the transaction
+/// endpoints and the category management endpoints.
+pub fn app_router(
+    auth: Arc<AuthService>,
+    transactions: Arc<TransactionService>,
+    categories: Arc<CategoryService>,
+) -> Router {
     Router::new()
         .merge(auth_router(auth))
         .merge(transactions_router(transactions))
+        .merge(categories_router(categories))
 }
 
 async fn register(

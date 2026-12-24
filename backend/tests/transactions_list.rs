@@ -22,7 +22,11 @@ use fambank_backend::adapters::jwt::Hs256TokenIssuer;
 use fambank_backend::adapters::memory::InMemoryUserRepository;
 use fambank_backend::adapters::password::Argon2PasswordHasher;
 use fambank_backend::application::auth_service::AuthService;
+use fambank_backend::application::category_service::CategoryService;
 use fambank_backend::application::transaction_service::TransactionService;
+use fambank_backend::domain::category::{
+    Category, CategoryId, CategoryName, CategoryRepository, CategoryRepositoryError,
+};
 use fambank_backend::domain::claims::Claims;
 use fambank_backend::domain::transaction::Transaction;
 use fambank_backend::domain::user::{Email, UserId};
@@ -67,6 +71,42 @@ impl TransactionRepository for StubTransactionRepository {
     }
 }
 
+/// Minimal category stub: the transaction-list tests never touch `/categories`.
+struct StubCategoryRepository;
+
+#[async_trait]
+impl CategoryRepository for StubCategoryRepository {
+    async fn save(&self, _category: &Category) -> Result<(), CategoryRepositoryError> {
+        Err(CategoryRepositoryError::Storage("unused stub".to_string()))
+    }
+
+    async fn find_by_id(
+        &self,
+        _id: CategoryId,
+    ) -> Result<Option<Category>, CategoryRepositoryError> {
+        Ok(None)
+    }
+
+    async fn find_by_name(
+        &self,
+        _name: &CategoryName,
+    ) -> Result<Option<Category>, CategoryRepositoryError> {
+        Ok(None)
+    }
+
+    async fn list_all(&self) -> Result<Vec<Category>, CategoryRepositoryError> {
+        Ok(Vec::new())
+    }
+
+    async fn update(&self, _category: &Category) -> Result<(), CategoryRepositoryError> {
+        Err(CategoryRepositoryError::NotFound)
+    }
+
+    async fn delete(&self, _id: CategoryId) -> Result<(), CategoryRepositoryError> {
+        Err(CategoryRepositoryError::NotFound)
+    }
+}
+
 fn app() -> Router {
     let tokens: Arc<Hs256TokenIssuer> = Arc::new(Hs256TokenIssuer::new(SECRET));
     let clock: Arc<FixedClock> = Arc::new(FixedClock(NOW));
@@ -78,7 +118,12 @@ fn app() -> Router {
     ));
     let repo = Arc::new(StubTransactionRepository::default());
     let service = Arc::new(TransactionService::new(repo, tokens.clone(), clock.clone()));
-    app_router(auth, service)
+    let category_service = Arc::new(CategoryService::new(
+        Arc::new(StubCategoryRepository),
+        tokens.clone(),
+        clock.clone(),
+    ));
+    app_router(auth, service, category_service)
 }
 
 /// Registers a user through the real auth endpoint and returns (token, user id).

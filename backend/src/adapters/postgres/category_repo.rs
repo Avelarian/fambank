@@ -35,6 +35,11 @@ where
 /// Maps a [`sqlx::Error`] onto a [`CategoryRepositoryError`].
 fn map_sqlx_error(err: sqlx::Error) -> CategoryRepositoryError {
     match &err {
+        // `DELETE` of a category still referenced by `transactions.category_id`
+        // violates the `ON DELETE RESTRICT` foreign key (SQLSTATE 23503).
+        sqlx::Error::Database(db_err) if db_err.is_foreign_key_violation() => {
+            CategoryRepositoryError::ReferencedByTransactions
+        }
         sqlx::Error::Database(db_err) if db_err.is_unique_violation() => {
             if db_err.constraint() == Some(NAME_CONSTRAINT) {
                 CategoryRepositoryError::DuplicateName
