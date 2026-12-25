@@ -1,5 +1,6 @@
 import { Routes } from '@angular/router';
 import { authGuard } from './auth/auth.guard';
+import { Categories } from './categories/categories';
 import { Login } from './login/login';
 import { Transactions } from './transactions/transactions';
 
@@ -8,6 +9,11 @@ export const routes: Routes = [
   {
     path: 'transactions',
     component: Transactions,
+    canActivate: [authGuard],
+  },
+  {
+    path: 'categories',
+    component: Categories,
     canActivate: [authGuard],
   },
   { path: '', pathMatch: 'full', redirectTo: 'transactions' },
