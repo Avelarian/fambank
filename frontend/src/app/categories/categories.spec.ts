@@ -179,6 +179,256 @@ describe('Categories', () => {
     expect(calls[0].url).toBe(`${API_BASE_URL}/categories`);
     expect(listItems().length).toBe(2);
   });
+
+  describe('create form', () => {
+    const transport: Category = {
+      id: 'c9',
+      name: 'Transport',
+      type: 'expense',
+      is_predefined: false,
+      created_at: 1735862400,
+    };
+
+    function submitCreateForm(): void {
+      const form: HTMLFormElement = fixture.nativeElement.querySelector('form.create-form');
+      form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    }
+
+    it('renders the create form with a name input, a type select and a submit button', async () => {
+      await initWith([groceries]);
+
+      const form: HTMLFormElement = fixture.nativeElement.querySelector('form.create-form');
+      expect(form).toBeTruthy();
+      expect(form.querySelector('input[formcontrolname="name"]')).toBeTruthy();
+      expect(form.querySelector('select[formcontrolname="type"]')).toBeTruthy();
+      expect(form.querySelector('button[type="submit"]')).toBeTruthy();
+    });
+
+    it('POSTs {name, type} with the bearer token, refreshes the list and resets the form', async () => {
+      localStorage.setItem(TOKEN_STORAGE_KEY, 'jwt-123');
+      await initWith([groceries]);
+
+      const calls = stubFetch((url, init) =>
+        (init.method ?? 'GET') === 'POST'
+          ? jsonResponse(transport, 201)
+          : jsonResponse([groceries, transport]),
+      );
+
+      component.createForm.setValue({ name: '  Transport  ', type: 'expense' });
+      fixture.detectChanges();
+      submitCreateForm();
+      await flushPromises();
+      fixture.detectChanges();
+
+      const post = calls.find((c) => (c.init.method ?? 'GET') === 'POST');
+      expect(post).toBeDefined();
+      expect(post!.url).toBe(`${API_BASE_URL}/categories`);
+      expect(JSON.parse(String(post!.init.body))).toEqual({ name: 'Transport', type: 'expense' });
+      const headers = post!.init.headers as Record<string, string>;
+      expect(headers['Authorization']).toBe('Bearer jwt-123');
+      expect(headers['Content-Type']).toBe('application/json');
+
+      // The list is re-fetched via GET and the new category is rendered.
+      expect(
+        calls.some(
+          (c) => c.url === `${API_BASE_URL}/categories` && (c.init.method ?? 'GET') === 'GET',
+        ),
+      ).toBe(true);
+      expect(listItems().length).toBe(2);
+      expect(fixture.nativeElement.textContent).toContain('Transport');
+
+      // The form is reset.
+      expect(component.createForm.controls.name.value).toBe('');
+      expect(component.createForm.controls.type.value).toBe('expense');
+      expect(component.creating()).toBe(false);
+      expect(component.createError()).toBeNull();
+    });
+
+    it('sends no POST when the name is empty or blank', async () => {
+      await initWith([groceries]);
+
+      const calls = stubFetch(() => jsonResponse([groceries]));
+
+      component.createForm.setValue({ name: '   ', type: 'income' });
+      fixture.detectChanges();
+      submitCreateForm();
+      await flushPromises();
+      fixture.detectChanges();
+
+      expect(calls.length).toBe(0);
+      expect(component.createForm.controls.name.touched).toBe(true);
+    });
+
+    it('surfaces the server error when the create request fails with 409', async () => {
+      await initWith([groceries]);
+
+      stubFetch((url, init) =>
+        (init.method ?? 'GET') === 'POST'
+          ? jsonResponse({ error: 'category name already exists' }, 409)
+          : jsonResponse([groceries]),
+      );
+
+      component.createForm.setValue({ name: 'Groceries', type: 'expense' });
+      fixture.detectChanges();
+      submitCreateForm();
+      await flushPromises();
+      fixture.detectChanges();
+
+      expect(component.creating()).toBe(false);
+      expect(component.createError()).toBe('category name already exists');
+      expect(fixture.nativeElement.textContent).toContain('category name already exists');
+      expect(listItems().length).toBe(1);
+    });
+  });
+
+  describe('inline rename', () => {
+    function clickNameButton(): void {
+      const button: HTMLButtonElement = fixture.nativeElement.querySelector(
+        'li.category .name-button',
+      );
+      button.click();
+      fixture.detectChanges();
+    }
+
+    function renameInput(): HTMLInputElement {
+      return fixture.nativeElement.querySelector('li.category input.rename-input');
+    }
+
+    function typeRename(value: string): void {
+      const input = renameInput();
+      input.value = value;
+      input.dispatchEvent(new Event('input'));
+    }
+
+    it('switches the category name to a text input when clicked', async () => {
+      await initWith([groceries]);
+
+      clickNameButton();
+
+      const input = renameInput();
+      expect(input).toBeTruthy();
+      expect(input.value).toBe('Groceries');
+      expect(component.editingId()).toBe('c1');
+      expect(component.editingName()).toBe('Groceries');
+    });
+
+    it('saves the rename on blur via PUT /categories/{id} with the bearer token', async () => {
+      localStorage.setItem(TOKEN_STORAGE_KEY, 'jwt-123');
+      await initWith([groceries]);
+
+      const calls = stubFetch((url, init) =>
+        init.method === 'PUT'
+          ? jsonResponse({ ...groceries, name: 'Food' })
+          : jsonResponse([groceries]),
+      );
+
+      clickNameButton();
+      typeRename('Food');
+      renameInput().dispatchEvent(new Event('blur'));
+      await flushPromises();
+      fixture.detectChanges();
+
+      const puts = calls.filter((c) => c.init.method === 'PUT');
+      expect(puts.length).toBe(1);
+      expect(puts[0].url).toBe(`${API_BASE_URL}/categories/c1`);
+      expect(JSON.parse(String(puts[0].init.body))).toEqual({ name: 'Food' });
+      const headers = puts[0].init.headers as Record<string, string>;
+      expect(headers['Authorization']).toBe('Bearer jwt-123');
+      expect(headers['Content-Type']).toBe('application/json');
+
+      // The row shows the updated name from the 200 response and the editor closes.
+      expect(component.editingId()).toBeNull();
+      expect(renameInput()).toBeNull();
+      expect(listItems().length).toBe(1);
+      expect(fixture.nativeElement.textContent).toContain('Food');
+      expect(component.renameError()).toBeNull();
+    });
+
+    it('saves the rename on Enter and sends a single PUT', async () => {
+      await initWith([groceries]);
+
+      const calls = stubFetch((url, init) =>
+        init.method === 'PUT'
+          ? jsonResponse({ ...groceries, name: 'Food' })
+          : jsonResponse([groceries]),
+      );
+
+      clickNameButton();
+      typeRename('Food');
+      renameInput().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+      await flushPromises();
+      fixture.detectChanges();
+
+      expect(calls.filter((c) => c.init.method === 'PUT').length).toBe(1);
+      expect(component.editingId()).toBeNull();
+      expect(fixture.nativeElement.textContent).toContain('Food');
+    });
+
+    it('cancels the rename on Escape without sending a PUT', async () => {
+      await initWith([groceries]);
+
+      const calls = stubFetch(() => jsonResponse([groceries]));
+
+      clickNameButton();
+      typeRename('Changed');
+      renameInput().dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+      fixture.detectChanges();
+      await flushPromises();
+      fixture.detectChanges();
+
+      expect(calls.length).toBe(0);
+      expect(component.editingId()).toBeNull();
+      expect(renameInput()).toBeNull();
+      expect(fixture.nativeElement.textContent).toContain('Groceries');
+    });
+
+    it('sends no PUT when the name is unchanged or blank', async () => {
+      await initWith([groceries]);
+
+      const calls = stubFetch(() => jsonResponse([groceries]));
+
+      // Unchanged name: blur closes the editor without a request.
+      clickNameButton();
+      renameInput().dispatchEvent(new Event('blur'));
+      await flushPromises();
+      fixture.detectChanges();
+      expect(calls.length).toBe(0);
+      expect(component.editingId()).toBeNull();
+
+      // Blank name: blur closes the editor without a request.
+      clickNameButton();
+      typeRename('   ');
+      renameInput().dispatchEvent(new Event('blur'));
+      await flushPromises();
+      fixture.detectChanges();
+      expect(calls.length).toBe(0);
+      expect(component.editingId()).toBeNull();
+      expect(fixture.nativeElement.textContent).toContain('Groceries');
+    });
+
+    it('keeps the old name and shows an error when the rename request fails', async () => {
+      await initWith([groceries]);
+
+      const calls = stubFetch((url, init) =>
+        init.method === 'PUT'
+          ? jsonResponse({ error: 'category not found' }, 404)
+          : jsonResponse([groceries]),
+      );
+
+      clickNameButton();
+      typeRename('Food');
+      renameInput().dispatchEvent(new Event('blur'));
+      await flushPromises();
+      fixture.detectChanges();
+
+      expect(calls.filter((c) => c.init.method === 'PUT').length).toBe(1);
+      expect(component.editingId()).toBeNull();
+      expect(component.renameError()).toBe('category not found');
+      expect(fixture.nativeElement.textContent).toContain('category not found');
+      expect(listItems().length).toBe(1);
+      expect(fixture.nativeElement.textContent).toContain('Groceries');
+    });
+  });
 });
 
 describe('categories route', () => {

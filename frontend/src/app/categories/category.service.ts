@@ -1,5 +1,5 @@
 import { Injectable } from '@angular/core';
-import { apiFetch } from '../shared/api-client';
+import { ApiError, apiFetch } from '../shared/api-client';
 
 /** Whether a category groups income or expense transactions (wire representation). */
 export type CategoryType = 'income' | 'expense';
@@ -15,6 +15,12 @@ export interface Category {
   created_at: number;
 }
 
+/** Payload for `POST /categories` (see backend `CreateCategoryBody`). */
+export interface CreateCategoryRequest {
+  name: string;
+  type: CategoryType;
+}
+
 /**
  * API client for the category endpoints. Requests go through the shared
  * {@link apiFetch} wrapper, which attaches the JWT bearer token.
@@ -25,5 +31,26 @@ export class CategoryService {
   async list(): Promise<Category[]> {
     const categories = await apiFetch<Category[]>('/categories');
     return categories ?? [];
+  }
+
+  /** Creates a custom category via `POST /categories` (returns 201 + the created category). */
+  async create(request: CreateCategoryRequest): Promise<Category> {
+    const created = await apiFetch<Category>('/categories', { method: 'POST', body: request });
+    if (created === undefined) {
+      throw new ApiError(502, 'The server returned an empty response.');
+    }
+    return created;
+  }
+
+  /** Renames a category via `PUT /categories/{id}` (returns 200 + the updated category). */
+  async rename(id: string, name: string): Promise<Category> {
+    const updated = await apiFetch<Category>(`/categories/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      body: { name },
+    });
+    if (updated === undefined) {
+      throw new ApiError(502, 'The server returned an empty response.');
+    }
+    return updated;
   }
 }
