@@ -45,6 +45,10 @@
       <p class="error" role="alert">{{ message }}</p>
     }
 
+    @if (deleteError(); as message) {
+      <p class="error" role="alert">{{ message }}</p>
+    }
+
     @if (loading()) {
       <p class="status">Loading categories...</p>
     } @else if (categories().length === 0) {
@@ -79,6 +83,20 @@
               {{ category.is_predefined ? 'predefined' : 'custom' }}
             </span>
             <span class="type">{{ category.type }}</span>
+            <button
+              type="button"
+              class="delete"
+              aria-label="Delete category"
+              [disabled]="deletingId() === category.id || isReferenced(category)"
+              [title]="
+                isReferenced(category)
+                  ? 'This category is referenced by transactions and cannot be deleted.'
+                  : 'Delete category'
+              "
+              (click)="deleteCategory(category)"
+            >
+              {{ deletingId() === category.id ? 'Deleting...' : 'Delete' }}
+            </button>
           </li>
         }
       </ul>

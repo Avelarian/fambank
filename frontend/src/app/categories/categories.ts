@@ -67,6 +67,18 @@ export class Categories implements OnInit {
   /** Error message for the rename request, if any. */
   readonly renameError = signal<string | null>(null);
 
+  /** Id of the category currently being deleted, or `null`. */
+  readonly deletingId = signal<string | null>(null);
+
+  /** Error message for the delete request, if any. */
+  readonly deleteError = signal<string | null>(null);
+
+  /**
+   * Ids of categories the server reported as referenced by transactions
+   * (DELETE answered 409). Their delete button stays disabled.
+   */
+  readonly referencedIds = signal<ReadonlySet<string>>(new Set());
+
   ngOnInit(): void {
     this.load();
   }
@@ -78,6 +90,16 @@ export class Categories implements OnInit {
     this.categoryService.list().then(
       (categories) => {
         this.categories.set(categories);
+        // Drop referenced markers for categories that no longer exist.
+        this.referencedIds.update((ids) => {
+          const kept = new Set<string>();
+          for (const category of categories) {
+            if (ids.has(category.id)) {
+              kept.add(category.id);
+            }
+          }
+          return kept;
+        });
         this.loading.set(false);
       },
       (err: unknown) => {
@@ -169,6 +191,48 @@ export class Categories implements OnInit {
             ? err.message
             : 'Could not rename the category. Please try again.',
         );
+      },
+    );
+  }
+
+  /** Whether the category is referenced by transactions and therefore cannot be deleted. */
+  isReferenced(category: Category): boolean {
+    return this.referencedIds().has(category.id);
+  }
+
+  /**
+   * Deletes a category via `DELETE /categories/{id}` and refreshes the list on
+   * success. When the server answers 409 (the category is referenced by
+   * transactions), the category is remembered as referenced so its delete
+   * button renders disabled with an explanatory tooltip.
+   */
+  deleteCategory(category: Category): void {
+    if (this.deletingId() !== null || this.isReferenced(category)) {
+      return;
+    }
+    this.deletingId.set(category.id);
+    this.deleteError.set(null);
+    this.categoryService.remove(category.id).then(
+      () => {
+        this.deletingId.set(null);
+        this.load();
+      },
+      (err: unknown) => {
+        this.deletingId.set(null);
+        if (err instanceof ApiError && err.status === 409) {
+          this.referencedIds.update((ids) => {
+            const next = new Set(ids);
+            next.add(category.id);
+            return next;
+          });
+          this.deleteError.set(err.message);
+        } else {
+          this.deleteError.set(
+            err instanceof ApiError
+              ? err.message
+              : 'Could not delete the category. Please try again.',
+          );
+        }
       },
     );
   }

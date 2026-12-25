@@ -53,4 +53,13 @@ export class CategoryService {
     }
     return updated;
   }
+
+  /**
+   * Deletes a category via `DELETE /categories/{id}` (204 on success).
+   * Throws an {@link ApiError} with status 409 when transactions still
+   * reference the category, 404 on an unknown id.
+   */
+  async remove(id: string): Promise<void> {
+    await apiFetch(`/categories/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  }
 }

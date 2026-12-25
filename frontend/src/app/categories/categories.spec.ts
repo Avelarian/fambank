@@ -43,7 +43,9 @@ interface FetchCall {
 }
 
 /** Stubs the global fetch and records every call. */
-function stubFetch(handler: (url: string, init: RequestInit) => Response): FetchCall[] {
+function stubFetch(
+  handler: (url: string, init: RequestInit) => Response | Promise<Response>,
+): FetchCall[] {
   const calls: FetchCall[] = [];
   vi.stubGlobal(
     'fetch',
@@ -428,6 +430,226 @@ describe('Categories', () => {
       expect(listItems().length).toBe(1);
       expect(fixture.nativeElement.textContent).toContain('Groceries');
     });
+  });
+
+  describe('delete', () => {
+    function deleteButton(row: HTMLElement): HTMLButtonElement {
+      return row.querySelector('button.delete') as HTMLButtonElement;
+    }
+
+    it('renders an enabled DELETE button on every category row', async () => {
+      await initWith([groceries, hobbies, salary]);
+
+      const items = listItems();
+      expect(items.length).toBe(3);
+      for (const item of Array.from(items)) {
+        const button = deleteButton(item);
+        expect(button).toBeTruthy();
+        expect(button.disabled).toBe(false);
+        expect(button.textContent).toContain('Delete');
+      }
+    });
+
+    it('sends DELETE /categories/{id} with the bearer token and refreshes the list on 204', async () => {
+      localStorage.setItem(TOKEN_STORAGE_KEY, 'jwt-123');
+      await initWith([groceries, hobbies]);
+
+      const calls = stubFetch((url, init) => {
+        if (init.method === 'DELETE') {
+          return new Response(null, { status: 204 });
+        }
+        return jsonResponse([groceries]);
+      });
+
+      deleteButton(listItems()[1]).click();
+      await flushPromises();
+      fixture.detectChanges();
+
+      const deletes = calls.filter((c) => c.init.method === 'DELETE');
+      expect(deletes.length).toBe(1);
+      expect(deletes[0].url).toBe(`${API_BASE_URL}/categories/c2`);
+      const headers = deletes[0].init.headers as Record<string, string>;
+      expect(headers['Authorization']).toBe('Bearer jwt-123');
+
+      // The list is re-fetched and the deleted category is gone.
+      expect(
+        calls.some(
+          (c) => c.url === `${API_BASE_URL}/categories` && (c.init.method ?? 'GET') === 'GET',
+        ),
+      ).toBe(true);
+      expect(listItems().length).toBe(1);
+      expect(fixture.nativeElement.textContent).toContain('Groceries');
+      expect(fixture.nativeElement.textContent).not.toContain('Hobbies');
+      expect(component.deletingId()).toBeNull();
+      expect(component.deleteError()).toBeNull();
+    });
+
+    it('disables the button with an explanatory tooltip and shows the server error on 409 conflict', async () => {
+      await initWith([groceries, hobbies]);
+
+      const calls = stubFetch((url, init) =>
+        init.method === 'DELETE'
+          ? jsonResponse(
+              { error: 'category is referenced by transactions and cannot be deleted' },
+              409,
+            )
+          : jsonResponse([groceries, hobbies]),
+      );
+
+      const button = deleteButton(listItems()[0]);
+      expect(button.disabled).toBe(false);
+      button.click();
+      await flushPromises();
+      fixture.detectChanges();
+
+      expect(calls.filter((c) => c.init.method === 'DELETE').length).toBe(1);
+      expect(component.deleteError()).toBe(
+        'category is referenced by transactions and cannot be deleted',
+      );
+      expect(fixture.nativeElement.textContent).toContain('referenced by transactions');
+
+      const updatedButton = deleteButton(listItems()[0]);
+      expect(updatedButton.disabled).toBe(true);
+      expect(updatedButton.title).toContain('referenced by transactions');
+      expect(component.isReferenced(groceries)).toBe(true);
+      expect(component.isReferenced(hobbies)).toBe(false);
+      // The category is still listed.
+      expect(listItems().length).toBe(2);
+      expect(component.deletingId()).toBeNull();
+    });
+
+    it('shows the server error and keeps the button enabled when the delete fails otherwise', async () => {
+      await initWith([groceries]);
+
+      stubFetch((url, init) =>
+        init.method === 'DELETE'
+          ? jsonResponse({ error: 'category not found' }, 404)
+          : jsonResponse([groceries]),
+      );
+
+      deleteButton(listItems()[0]).click();
+      await flushPromises();
+      fixture.detectChanges();
+
+      expect(component.deleteError()).toBe('category not found');
+      expect(fixture.nativeElement.textContent).toContain('category not found');
+      expect(deleteButton(listItems()[0]).disabled).toBe(false);
+      expect(component.isReferenced(groceries)).toBe(false);
+      expect(listItems().length).toBe(1);
+    });
+
+    it('sends only one DELETE while a delete is in flight', async () => {
+      await initWith([groceries]);
+
+      let resolveDelete: ((response: Response) => void) | null = null;
+      const calls = stubFetch((url, init) => {
+        if (init.method === 'DELETE') {
+          return new Promise<Response>((resolve) => {
+            resolveDelete = resolve;
+          });
+        }
+        return jsonResponse([groceries]);
+      });
+
+      deleteButton(listItems()[0]).click();
+      fixture.detectChanges();
+      // The button is disabled while the request is in flight...
+      expect(deleteButton(listItems()[0]).disabled).toBe(true);
+      deleteButton(listItems()[0]).click();
+      await flushPromises();
+      expect(calls.filter((c) => c.init.method === 'DELETE').length).toBe(1);
+
+      resolveDelete!(new Response(null, { status: 204 }));
+      await flushPromises();
+      fixture.detectChanges();
+      expect(component.deletingId()).toBeNull();
+    });
+  });
+
+  it('integration: list + create + rename + delete in one session', async () => {
+    localStorage.setItem(TOKEN_STORAGE_KEY, 'jwt-123');
+
+    const transport: Category = {
+      id: 'c9',
+      name: 'Transport',
+      type: 'expense',
+      is_predefined: false,
+      created_at: 1735862400,
+    };
+    let db = [groceries, hobbies];
+
+    const calls = stubFetch((url, init) => {
+      const method = init.method ?? 'GET';
+      if (method === 'GET') {
+        return jsonResponse(db);
+      }
+      if (method === 'POST') {
+        const body = JSON.parse(String(init.body)) as { name: string; type: Category['type'] };
+        const created: Category = { ...transport, name: body.name, type: body.type };
+        db = [...db, created];
+        return jsonResponse(created, 201);
+      }
+      if (method === 'PUT') {
+        const id = url.split('/').pop()!;
+        const body = JSON.parse(String(init.body)) as { name: string };
+        db = db.map((c) => (c.id === id ? { ...c, name: body.name } : c));
+        return jsonResponse(db.find((c) => c.id === id));
+      }
+      if (method === 'DELETE') {
+        const id = url.split('/').pop()!;
+        db = db.filter((c) => c.id !== id);
+        return new Response(null, { status: 204 });
+      }
+      return jsonResponse({ error: 'unexpected request' }, 500);
+    });
+
+    fixture.detectChanges();
+    await flushPromises();
+    fixture.detectChanges();
+    expect(listItems().length).toBe(2);
+
+    // Create a custom category.
+    component.createForm.setValue({ name: 'Transport', type: 'expense' });
+    fixture.detectChanges();
+    const form: HTMLFormElement = fixture.nativeElement.querySelector('form.create-form');
+    form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await flushPromises();
+    fixture.detectChanges();
+    expect(listItems().length).toBe(3);
+    expect(fixture.nativeElement.textContent).toContain('Transport');
+
+    // Rename "Hobbies" to "Fun".
+    const hobbiesRow = Array.from(listItems()).find((li) => li.textContent?.includes('Hobbies'))!;
+    (hobbiesRow.querySelector('.name-button') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    const input: HTMLInputElement = fixture.nativeElement.querySelector(
+      'li.category input.rename-input',
+    );
+    input.value = 'Fun';
+    input.dispatchEvent(new Event('input'));
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+    await flushPromises();
+    fixture.detectChanges();
+    expect(fixture.nativeElement.textContent).toContain('Fun');
+
+    // Delete the renamed category.
+    const funRow = Array.from(listItems()).find((li) => li.textContent?.includes('Fun'))!;
+    (funRow.querySelector('button.delete') as HTMLButtonElement).click();
+    await flushPromises();
+    fixture.detectChanges();
+    expect(listItems().length).toBe(2);
+    expect(fixture.nativeElement.textContent).not.toContain('Fun');
+    expect(fixture.nativeElement.textContent).toContain('Groceries');
+    expect(fixture.nativeElement.textContent).toContain('Transport');
+
+    const requests = calls.map((c) => `${c.init.method ?? 'GET'} ${c.url}`);
+    expect(requests).toContain(`POST ${API_BASE_URL}/categories`);
+    expect(requests).toContain(`PUT ${API_BASE_URL}/categories/c2`);
+    expect(requests).toContain(`DELETE ${API_BASE_URL}/categories/c2`);
+    for (const call of calls) {
+      const headers = call.init.headers as Record<string, string>;
+      expect(headers['Authorization']).toBe('Bearer jwt-123');
+    }
   });
 });
 

@@ -178,6 +178,17 @@ button:disabled {
   font-weight: 500;
 }
 
+.delete {
+  padding: 0.35rem 0.75rem;
+  background: #b91c1c;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.delete:hover:not(:disabled) {
+  background: #991b1b;
+}
+
 .error {
   margin: 0;
   padding: 0.5rem 0.75rem;
