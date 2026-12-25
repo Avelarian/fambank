@@ -17,7 +17,27 @@
       <ul class="category-list">
         @for (category of categories(); track category.id) {
           <li class="category" [class.income]="category.type === 'income'">
-            <span class="name">{{ category.name }}</span>
+            @if (editingId() === category.id) {
+              <input
+                class="rename-input"
+                type="text"
+                aria-label="Rename category"
+                [value]="editingName()"
+                (input)="editingName.set($any($event.target).value)"
+                (blur)="saveRename(category)"
+                (keydown.enter)="saveRename(category)"
+                (keydown.escape)="cancelRename()"
+              />
+            } @else {
+              <button
+                type="button"
+                class="name name-button"
+                (click)="startRename(category)"
+                [title]="'Rename ' + category.name"
+              >
+                {{ category.name }}
+              </button>
+            }
             <span class="badge" [class.predefined]="category.is_predefined">
               {{ category.is_predefined ? 'predefined' : 'custom' }}
             </span>
@@ -26,5 +46,33 @@
         }
       </ul>
     }
+  </section>
+
+  <section class="panel" aria-label="Add a category">
+    <h2>Add a category</h2>
+
+    @if (createError(); as message) {
+      <p class="error" role="alert">{{ message }}</p>
+    }
+
+    <form [formGroup]="form" (ngSubmit)="submit()" aria-label="Create category form">
+      <label for="category-name">Name</label>
+      <input id="category-name" type="text" formControlName="name" placeholder="e.g. Hobbies" />
+      @if (form.controls.name.touched && form.controls.name.hasError('required')) {
+        <p class="field-error">Name is required.</p>
+      } @else if (form.controls.name.touched && form.controls.name.hasError('maxlength')) {
+        <p class="field-error">Name must be at most 64 characters.</p>
+      }
+
+      <label for="category-type">Type</label>
+      <select id="category-type" formControlName="type">
+        <option value="expense">Expense</option>
+        <option value="income">Income</option>
+      </select>
+
+      <button type="submit" [disabled]="creating()">
+        {{ creating() ? 'Saving…' : 'Add category' }}
+      </button>
+    </form>
   </section>
 </main>
