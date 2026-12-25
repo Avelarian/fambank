@@ -23,5 +23,6 @@ describe('App', () => {
     const labels = Array.from(compiled.querySelectorAll('nav a')).map((a) => a.textContent?.trim());
     expect(labels).toContain('Transactions');
     expect(labels).toContain('Categories');
+    expect(labels).toContain('Metrics');
   });
 });

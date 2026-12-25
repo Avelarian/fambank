@@ -1,0 +1,147 @@
+<main class="metrics-page">
+  <section class="panel month-panel" aria-label="Month selector">
+    <h1>Metrics</h1>
+    <div class="month-controls">
+      <button type="button" class="prev-month" (click)="shiftMonth(-1)" aria-label="Previous month">
+        &larr;
+      </button>
+      <label class="field">
+        <span class="field-label">Month</span>
+        <input
+          type="month"
+          class="month-selector"
+          aria-label="Month"
+          [value]="month()"
+          (change)="onMonthChange($event)"
+        />
+      </label>
+      <button type="button" class="next-month" (click)="shiftMonth(1)" aria-label="Next month">
+        &rarr;
+      </button>
+      <button type="button" class="refresh" (click)="loadAll()" [disabled]="loading()">
+        Refresh
+      </button>
+    </div>
+  </section>
+
+  @if (error(); as message) {
+    <p class="error" role="alert">{{ message }}</p>
+  }
+
+  @if (loading()) {
+    <p class="status">Loading metrics...</p>
+  } @else {
+    <section class="panel overview-panel" aria-label="Monthly overview">
+      <h2>Monthly overview — {{ month() }}</h2>
+      <div class="cards">
+        <div class="card card-income">
+          <span class="card-label">Income</span>
+          <span class="card-value">{{ formatEur(overview()?.income_cents ?? 0) }}</span>
+        </div>
+        <div class="card card-expense">
+          <span class="card-label">Expenses</span>
+          <span class="card-value">{{ formatEur(overview()?.expense_cents ?? 0) }}</span>
+        </div>
+        <div class="card card-net">
+          <span class="card-label">Net</span>
+          <span class="card-value">{{ formatEur(overview()?.net_cents ?? 0) }}</span>
+        </div>
+        <div class="card card-count">
+          <span class="card-label">Transactions</span>
+          <span class="card-value">{{ overview()?.transaction_count ?? 0 }}</span>
+        </div>
+      </div>
+    </section>
+
+    <section class="panel savings-panel" aria-label="Savings rate">
+      <h2>Savings rate</h2>
+      <dl class="savings">
+        <div class="savings-row">
+          <dt>Income</dt>
+          <dd class="savings-income">{{ formatEur(savings()?.income_cents ?? 0) }}</dd>
+        </div>
+        <div class="savings-row">
+          <dt>Expenses</dt>
+          <dd class="savings-expense">{{ formatEur(savings()?.expense_cents ?? 0) }}</dd>
+        </div>
+        <div class="savings-row">
+          <dt>Net savings</dt>
+          <dd class="savings-net">{{ formatEur(savings()?.net_cents ?? 0) }}</dd>
+        </div>
+        <div class="savings-row">
+          <dt>Savings rate</dt>
+          <dd class="savings-rate">{{ formatPercent(savings()?.savings_rate_percent) }}</dd>
+        </div>
+      </dl>
+    </section>
+
+    <section class="panel spending-panel" aria-label="Spending by category">
+      <h2>Spending by category</h2>
+      @if (spending().length === 0) {
+        <p class="status">No spending in {{ month() }}.</p>
+      } @else {
+        <ul class="spending-list">
+          @for (item of spending(); track item.category_id) {
+            <li class="spending-row" [class.income]="item.type === 'income'">
+              <span class="name">{{ item.name }}</span>
+              <span class="count">{{ item.transaction_count }} tx</span>
+              <span class="amount">{{ formatEur(item.total_cents) }}</span>
+              <span class="percent">
+                {{ item.type === 'expense' ? formatPercent(percentage(item.total_cents)) : '—' }}
+              </span>
+            </li>
+          }
+        </ul>
+      }
+    </section>
+
+    <section class="panel trends-panel" aria-label="Category trends">
+      <h2>Category trends</h2>
+      <div class="trend-controls">
+        <label class="field">
+          <span class="field-label">Category</span>
+          <select
+            class="trend-category"
+            aria-label="Trend category"
+            [value]="trendCategoryId() ?? ''"
+            (change)="onTrendCategoryChange($event)"
+          >
+            @for (category of categories(); track category.id) {
+              <option [value]="category.id">{{ category.name }}</option>
+            }
+          </select>
+        </label>
+        <label class="field">
+          <span class="field-label">Months</span>
+          <select
+            class="trend-months"
+            aria-label="Number of months"
+            [value]="trendMonths().toString()"
+            (change)="onTrendMonthsChange($event)"
+          >
+            <option value="3">3</option>
+            <option value="6">6</option>
+            <option value="12">12</option>
+          </select>
+        </label>
+      </div>
+      @if (trendsLoading()) {
+        <p class="status">Loading trends...</p>
+      } @else if (trendsError(); as message) {
+        <p class="error" role="alert">{{ message }}</p>
+      } @else if (trends().length === 0) {
+        <p class="status">No data for this category.</p>
+      } @else {
+        <ul class="trends-list">
+          @for (point of trends(); track point.month) {
+            <li class="trend-row">
+              <span class="month">{{ point.month }}</span>
+              <span class="count">{{ point.transaction_count }} tx</span>
+              <span class="amount">{{ formatEur(point.total_cents) }}</span>
+            </li>
+          }
+        </ul>
+      }
+    </section>
+  }
+</main>
