@@ -1,0 +1,29 @@
+import { Injectable } from '@angular/core';
+import { apiFetch } from '../shared/api-client';
+
+/** Whether a category groups income or expense transactions (wire representation). */
+export type CategoryType = 'income' | 'expense';
+
+/** A category as returned by `GET /categories` (see backend `CategoryDto`). */
+export interface Category {
+  id: string;
+  name: string;
+  type: CategoryType;
+  /** Whether the category was seeded by a migration (vs. user-defined). */
+  is_predefined: boolean;
+  /** Unix timestamp (seconds) of when the category was created. */
+  created_at: number;
+}
+
+/**
+ * API client for the category endpoints. Requests go through the shared
+ * {@link apiFetch} wrapper, which attaches the JWT bearer token.
+ */
+@Injectable({ providedIn: 'root' })
+export class CategoryService {
+  /** Lists all categories (predefined + custom) via `GET /categories`. */
+  async list(): Promise<Category[]> {
+    const categories = await apiFetch<Category[]>('/categories');
+    return categories ?? [];
+  }
+}

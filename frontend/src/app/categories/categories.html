@@ -1,0 +1,30 @@
+<main class="categories-page">
+  <section class="panel" aria-label="Categories">
+    <div class="panel-header">
+      <h1>Categories</h1>
+      <button type="button" class="refresh" (click)="load()" [disabled]="loading()">Refresh</button>
+    </div>
+
+    @if (error(); as message) {
+      <p class="error" role="alert">{{ message }}</p>
+    }
+
+    @if (loading()) {
+      <p class="status">Loading categories...</p>
+    } @else if (categories().length === 0) {
+      <p class="status">No categories yet.</p>
+    } @else {
+      <ul class="category-list">
+        @for (category of categories(); track category.id) {
+          <li class="category" [class.income]="category.type === 'income'">
+            <span class="name">{{ category.name }}</span>
+            <span class="badge" [class.predefined]="category.is_predefined">
+              {{ category.is_predefined ? 'predefined' : 'custom' }}
+            </span>
+            <span class="type">{{ category.type }}</span>
+          </li>
+        }
+      </ul>
+    }
+  </section>
+</main>
