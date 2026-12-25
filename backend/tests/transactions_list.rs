@@ -19,16 +19,17 @@ use tower::ServiceExt;
 
 use fambank_backend::adapters::http::app_router;
 use fambank_backend::adapters::jwt::Hs256TokenIssuer;
-use fambank_backend::adapters::memory::InMemoryUserRepository;
+use fambank_backend::adapters::memory::{EmptyMetricsRepository, InMemoryUserRepository};
 use fambank_backend::adapters::password::Argon2PasswordHasher;
 use fambank_backend::application::auth_service::AuthService;
 use fambank_backend::application::category_service::CategoryService;
+use fambank_backend::application::metrics_service::MetricsService;
 use fambank_backend::application::transaction_service::TransactionService;
 use fambank_backend::domain::category::{
     Category, CategoryId, CategoryName, CategoryRepository, CategoryRepositoryError,
 };
 use fambank_backend::domain::claims::Claims;
-use fambank_backend::domain::transaction::Transaction;
+use fambank_backend::domain::transaction::{Transaction, TransactionId};
 use fambank_backend::domain::user::{Email, UserId};
 use fambank_backend::ports::{Clock, RepositoryError, TokenIssuer, TransactionRepository};
 
@@ -68,6 +69,14 @@ impl TransactionRepository for StubTransactionRepository {
             .collect();
         list.reverse();
         Ok(list)
+    }
+
+    async fn delete(
+        &self,
+        _user_id: UserId,
+        _transaction_id: TransactionId,
+    ) -> Result<(), RepositoryError> {
+        Err(RepositoryError::NotFound)
     }
 }
 
@@ -123,7 +132,13 @@ fn app() -> Router {
         tokens.clone(),
         clock.clone(),
     ));
-    app_router(auth, service, category_service)
+    let metrics_service = Arc::new(MetricsService::new(
+        Arc::new(EmptyMetricsRepository::new()),
+        Arc::new(StubCategoryRepository),
+        tokens.clone(),
+        clock.clone(),
+    ));
+    app_router(auth, service, category_service, metrics_service)
 }
 
 /// Registers a user through the real auth endpoint and returns (token, user id).

@@ -7,7 +7,7 @@ use std::fmt;
 
 use async_trait::async_trait;
 
-use crate::domain::transaction::Transaction;
+use crate::domain::transaction::{Transaction, TransactionId};
 use crate::domain::user::{Email, User, UserId};
 
 mod auth;
@@ -52,11 +52,27 @@ pub trait UserRepository: Send + Sync {
 }
 
 /// Persistence port for transactions.
+///
+/// Implementations must keep the pre-computed `monthly_summaries` table in
+/// sync atomically: `save` adds the transaction's amount to its summary row
+/// and `delete` retracts it, both in the same database transaction as the
+/// mutation itself (spec 002, ticket T4).
 #[async_trait]
 pub trait TransactionRepository: Send + Sync {
-    /// Persists a new transaction.
+    /// Persists a new transaction and upserts its monthly summary row
+    /// atomically.
     async fn save(&self, transaction: &Transaction) -> Result<(), RepositoryError>;
 
     /// Lists all transactions owned by `user_id`, newest first.
     async fn list_for_user(&self, user_id: UserId) -> Result<Vec<Transaction>, RepositoryError>;
+
+    /// Deletes the transaction `transaction_id` owned by `user_id` and
+    /// retracts its monthly summary row atomically. Returns
+    /// [`RepositoryError::NotFound`] when no such transaction exists for
+    /// that user.
+    async fn delete(
+        &self,
+        user_id: UserId,
+        transaction_id: TransactionId,
+    ) -> Result<(), RepositoryError>;
 }

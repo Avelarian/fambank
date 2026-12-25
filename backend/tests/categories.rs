@@ -1,13 +1,13 @@
 //! HTTP-level tests for the category management endpoints served by
 //! `adapters::http::app_router` (spec 002, ticket T3):
 //!
-//! - `GET /categories` — 200 + all categories (predefined + custom),
-//! - `POST /categories` — 201 + the created custom category, 409 on a
+//! - `GET /categories` - 200 + all categories (predefined + custom),
+//! - `POST /categories` - 201 + the created custom category, 409 on a
 //!   duplicate name, 400 on an invalid payload,
-//! - `PUT /categories/{id}` — 200 + the renamed category (transactions keep
+//! - `PUT /categories/{id}` - 200 + the renamed category (transactions keep
 //!   referencing it via the FK, so they "show" the new name), 404 on an
 //!   unknown id, 409 on a duplicate name, 400 on a malformed id/payload,
-//! - `DELETE /categories/{id}` — 204 when unreferenced, 409 when transactions
+//! - `DELETE /categories/{id}` - 204 when unreferenced, 409 when transactions
 //!   reference it, 404 on an unknown id, 400 on a malformed id,
 //! - every endpoint returns 401 without a valid bearer JWT.
 //!
@@ -31,15 +31,16 @@ use tower::ServiceExt;
 
 use fambank_backend::adapters::http::app_router;
 use fambank_backend::adapters::jwt::Hs256TokenIssuer;
-use fambank_backend::adapters::memory::InMemoryUserRepository;
+use fambank_backend::adapters::memory::{EmptyMetricsRepository, InMemoryUserRepository};
 use fambank_backend::adapters::password::Argon2PasswordHasher;
 use fambank_backend::application::auth_service::AuthService;
 use fambank_backend::application::category_service::CategoryService;
+use fambank_backend::application::metrics_service::MetricsService;
 use fambank_backend::application::transaction_service::TransactionService;
 use fambank_backend::domain::category::{
     Category, CategoryId, CategoryName, CategoryRepository, CategoryRepositoryError, CategoryType,
 };
-use fambank_backend::domain::transaction::Transaction;
+use fambank_backend::domain::transaction::{Transaction, TransactionId};
 use fambank_backend::domain::user::UserId;
 use fambank_backend::ports::{Clock, RepositoryError, TransactionRepository};
 
@@ -84,6 +85,14 @@ impl TransactionRepository for StubTransactionRepository {
             .filter(|t| t.user_id() == user_id)
             .cloned()
             .collect())
+    }
+
+    async fn delete(
+        &self,
+        _user_id: UserId,
+        _transaction_id: TransactionId,
+    ) -> Result<(), RepositoryError> {
+        Err(RepositoryError::NotFound)
     }
 }
 
@@ -251,8 +260,14 @@ fn app() -> (Router, Arc<StubCategoryRepository>) {
         tokens.clone(),
         clock.clone(),
     ));
+    let metrics_service = Arc::new(MetricsService::new(
+        Arc::new(EmptyMetricsRepository::new()),
+        cat_repo.clone(),
+        tokens.clone(),
+        clock.clone(),
+    ));
     (
-        app_router(auth, transaction_service, category_service),
+        app_router(auth, transaction_service, category_service, metrics_service),
         cat_repo,
     )
 }

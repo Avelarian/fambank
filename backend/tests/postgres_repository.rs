@@ -24,7 +24,9 @@ use fambank_backend::adapters::postgres::{
     run_migrations, PgCategoryRepository, PgTransactionRepository, PgUserRepository,
 };
 use fambank_backend::domain::category::{CategoryId, CategoryRepository, CategoryRepositoryError};
-use fambank_backend::domain::transaction::{Money, Note, Transaction, TransactionType};
+use fambank_backend::domain::transaction::{
+    Money, Note, Transaction, TransactionId, TransactionType,
+};
 use fambank_backend::domain::user::{Email, PasswordHash, User, UserId};
 use fambank_backend::ports::{RepositoryError, TransactionRepository, UserRepository};
 
@@ -525,4 +527,284 @@ async fn the_category_id_migration_backfills_legacy_categories_case_insensitivel
     .await
     .expect("columns query");
     assert_eq!(columns, vec!["category_id".to_string()]);
+}
+
+// ------------------------------------- monthly_summaries (spec 002, ticket T4) ----
+
+#[tokio::test]
+async fn monthly_summaries_schema_exists_with_the_expected_columns() {
+    let Some(pool) = test_pool().await else {
+        eprintln!("skipping: no Postgres reachable (set DATABASE_URL)");
+        return;
+    };
+    let columns: Vec<(String, String)> = sqlx::query_as(
+        "SELECT column_name, is_nullable FROM information_schema.columns \
+         WHERE table_name = 'monthly_summaries' ORDER BY column_name",
+    )
+    .fetch_all(&pool)
+    .await
+    .expect("columns query");
+    let names: Vec<&str> = columns.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(
+        names,
+        vec![
+            "category_id",
+            "month",
+            "total_cents",
+            "transaction_count",
+            "user_id"
+        ]
+    );
+    let nullable: std::collections::HashMap<&str, &str> = columns
+        .iter()
+        .map(|(n, v)| (n.as_str(), v.as_str()))
+        .collect();
+    assert_eq!(
+        nullable["category_id"], "YES",
+        "uncategorized rows are NULL"
+    );
+    assert_eq!(nullable["month"], "NO");
+    assert_eq!(nullable["total_cents"], "NO");
+    assert_eq!(nullable["transaction_count"], "NO");
+    assert_eq!(nullable["user_id"], "NO");
+
+    // One summary row per (user, month, category), including NULL categories.
+    let unique_indexes: Vec<String> = sqlx::query_scalar(
+        "SELECT indexdef FROM pg_indexes \
+         WHERE tablename = 'monthly_summaries' AND indexname = 'monthly_summaries_user_month_category_uidx'",
+    )
+    .fetch_all(&pool)
+    .await
+    .expect("index query");
+    assert_eq!(unique_indexes.len(), 1);
+    assert!(unique_indexes[0].contains("COALESCE(category_id"));
+}
+
+#[tokio::test]
+async fn saving_a_transaction_upserts_its_monthly_summary_atomically() {
+    let Some(pool) = test_pool().await else {
+        eprintln!("skipping: no Postgres reachable (set DATABASE_URL)");
+        return;
+    };
+    let users = PgUserRepository::new(pool.clone());
+    let transactions = PgTransactionRepository::new(pool.clone());
+    let user = fresh_user(fresh_email());
+    users.save(&user).await.expect("save user");
+
+    let food = food_category_id();
+    let tx1 = fresh_transaction_with_category(user.id(), -1000, Some(food), 2024, 6, 1);
+    let tx2 = fresh_transaction_with_category(user.id(), -550, Some(food), 2024, 6, 20);
+    let other_month = fresh_transaction_with_category(user.id(), -700, Some(food), 2024, 7, 1);
+    let uncategorized = fresh_transaction_with_category(user.id(), -100, None, 2024, 6, 2);
+    let income =
+        fresh_transaction_with_category(user.id(), 50000, Some(salary_category_id()), 2024, 6, 1);
+    for tx in [&tx1, &tx2, &other_month, &uncategorized, &income] {
+        transactions.save(tx).await.expect("save transaction");
+    }
+
+    let rows: Vec<(String, Option<Uuid>, i64, i64)> = sqlx::query_as(
+        "SELECT month, category_id, total_cents, transaction_count \
+         FROM monthly_summaries WHERE user_id = $1 ORDER BY month, category_id",
+    )
+    .bind(user.id().as_uuid())
+    .fetch_all(&pool)
+    .await
+    .expect("summary query");
+
+    let june_food = rows
+        .iter()
+        .find(|(m, c, _, _)| m == "2024-06" && *c == Some(food.as_uuid()))
+        .expect("june food summary");
+    assert_eq!(june_food.2, -1550, "amounts accumulate on the same row");
+    assert_eq!(june_food.3, 2);
+    let july_food = rows
+        .iter()
+        .find(|(m, c, _, _)| m == "2024-07" && *c == Some(food.as_uuid()))
+        .expect("july food summary");
+    assert_eq!(july_food.2, -700);
+    assert_eq!(july_food.3, 1);
+    let june_none = rows
+        .iter()
+        .find(|(m, c, _, _)| m == "2024-06" && c.is_none())
+        .expect("uncategorized rows use a NULL category_id");
+    assert_eq!(june_none.2, -100);
+    assert_eq!(june_none.3, 1);
+    assert_eq!(rows.len(), 4, "one row per (month, category)");
+}
+
+#[tokio::test]
+async fn deleting_a_transaction_retracts_its_monthly_summary_atomically() {
+    let Some(pool) = test_pool().await else {
+        eprintln!("skipping: no Postgres reachable (set DATABASE_URL)");
+        return;
+    };
+    let users = PgUserRepository::new(pool.clone());
+    let transactions = PgTransactionRepository::new(pool.clone());
+    let user = fresh_user(fresh_email());
+    users.save(&user).await.expect("save user");
+
+    let food = food_category_id();
+    let tx1 = fresh_transaction_with_category(user.id(), -1000, Some(food), 2024, 6, 1);
+    let tx2 = fresh_transaction_with_category(user.id(), -550, Some(food), 2024, 6, 20);
+    transactions.save(&tx1).await.expect("save tx1");
+    transactions.save(&tx2).await.expect("save tx2");
+
+    transactions
+        .delete(user.id(), tx1.id())
+        .await
+        .expect("delete tx1");
+
+    let row: Option<(i64, i64)> = sqlx::query_as(
+        "SELECT total_cents, transaction_count FROM monthly_summaries \
+         WHERE user_id = $1 AND month = '2024-06' AND category_id = $2",
+    )
+    .bind(user.id().as_uuid())
+    .bind(food.as_uuid())
+    .fetch_optional(&pool)
+    .await
+    .expect("summary query");
+    assert_eq!(row, Some((-550, 1)), "only tx2 remains in the summary");
+
+    // Deleting the last transaction of a (month, category) drops the row.
+    transactions
+        .delete(user.id(), tx2.id())
+        .await
+        .expect("delete tx2");
+    let count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM monthly_summaries WHERE user_id = $1 AND month = '2024-06'",
+    )
+    .bind(user.id().as_uuid())
+    .fetch_one(&pool)
+    .await
+    .expect("count query");
+    assert_eq!(count, 0, "zero-count summary rows are removed");
+
+    // The transactions themselves are gone too.
+    let remaining = transactions
+        .list_for_user(user.id())
+        .await
+        .expect("list transactions");
+    assert!(remaining.is_empty());
+}
+
+#[tokio::test]
+async fn delete_returns_not_found_for_an_unknown_or_foreign_transaction() {
+    let Some(pool) = test_pool().await else {
+        eprintln!("skipping: no Postgres reachable (set DATABASE_URL)");
+        return;
+    };
+    let users = PgUserRepository::new(pool.clone());
+    let transactions = PgTransactionRepository::new(pool.clone());
+    let alice = fresh_user(fresh_email());
+    let bob = fresh_user(fresh_email());
+    users.save(&alice).await.expect("save alice");
+    users.save(&bob).await.expect("save bob");
+    let bobs_tx = fresh_transaction(bob.id(), -100, 2024, 6, 1);
+    transactions.save(&bobs_tx).await.expect("save bob tx");
+
+    let err = transactions
+        .delete(alice.id(), bobs_tx.id())
+        .await
+        .expect_err("deleting another user's transaction must fail");
+    assert_eq!(err, RepositoryError::NotFound);
+
+    let err = transactions
+        .delete(bob.id(), TransactionId::new())
+        .await
+        .expect_err("deleting an unknown transaction must fail");
+    assert_eq!(err, RepositoryError::NotFound);
+
+    // Bob's transaction is untouched.
+    let list = transactions
+        .list_for_user(bob.id())
+        .await
+        .expect("list bob");
+    assert_eq!(list, vec![bobs_tx]);
+}
+
+#[tokio::test]
+async fn pg_metrics_repository_reads_only_the_monthly_summaries() {
+    let Some(pool) = test_pool().await else {
+        eprintln!("skipping: no Postgres reachable (set DATABASE_URL)");
+        return;
+    };
+    use fambank_backend::adapters::postgres::PgMetricsRepository;
+    use fambank_backend::domain::metrics::{MetricsRepository, Month};
+
+    let users = PgUserRepository::new(pool.clone());
+    let transactions = PgTransactionRepository::new(pool.clone());
+    let metrics = PgMetricsRepository::new(pool);
+    let alice = fresh_user(fresh_email());
+    let bob = fresh_user(fresh_email());
+    users.save(&alice).await.expect("save alice");
+    users.save(&bob).await.expect("save bob");
+
+    let food = food_category_id();
+    let salary = salary_category_id();
+    for tx in [
+        fresh_transaction_with_category(alice.id(), 50000, Some(salary), 2024, 6, 1),
+        fresh_transaction_with_category(alice.id(), -1000, Some(food), 2024, 6, 2),
+        fresh_transaction_with_category(alice.id(), -550, Some(food), 2024, 6, 20),
+        fresh_transaction_with_category(alice.id(), -700, Some(food), 2024, 5, 15),
+        fresh_transaction_with_category(alice.id(), -100, None, 2024, 6, 3),
+        fresh_transaction_with_category(bob.id(), -9999, Some(food), 2024, 6, 4),
+    ] {
+        transactions.save(&tx).await.expect("save transaction");
+    }
+
+    let june = Month::new(2024, 6).unwrap();
+
+    // Spending by category: only alice's rows, biggest spending first.
+    let spending = metrics
+        .spending_by_category(alice.id(), june)
+        .await
+        .expect("spending by category");
+    assert_eq!(spending.len(), 2, "uncategorized rows are excluded");
+    assert_eq!(spending[0].category_id(), food);
+    assert_eq!(spending[0].total_cents(), -1550);
+    assert_eq!(spending[0].transaction_count(), 2);
+    assert_eq!(spending[1].category_id(), salary);
+    assert_eq!(spending[1].total_cents(), 50000);
+
+    // Monthly totals include the uncategorized row in the count.
+    let totals = metrics
+        .totals_for_month(alice.id(), june)
+        .await
+        .expect("totals for month");
+    assert_eq!(totals.income_cents(), 50000);
+    assert_eq!(totals.expense_cents(), -1650);
+    assert_eq!(totals.net_cents(), 48350);
+    assert_eq!(totals.transaction_count(), 4);
+
+    // Per-user scoping.
+    let bobs_totals = metrics
+        .totals_for_month(bob.id(), june)
+        .await
+        .expect("bob totals");
+    assert_eq!(bobs_totals.expense_cents(), -9999);
+    assert_eq!(bobs_totals.transaction_count(), 1);
+
+    // Category trends over a month window.
+    let window = vec![Month::new(2024, 5).unwrap(), june];
+    let trends = metrics
+        .category_monthly_totals(alice.id(), food, &window)
+        .await
+        .expect("category trends");
+    assert_eq!(trends.len(), 2);
+    assert_eq!(trends[0].month(), Month::new(2024, 5).unwrap());
+    assert_eq!(trends[0].total_cents(), -700);
+    assert_eq!(trends[1].month(), june);
+    assert_eq!(trends[1].total_cents(), -1550);
+
+    // A month without transactions is simply absent (the service zero-fills).
+    let empty = metrics
+        .totals_for_month(alice.id(), Month::new(2024, 1).unwrap())
+        .await
+        .expect("empty month totals");
+    assert_eq!(empty.transaction_count(), 0);
+    assert_eq!(empty.net_cents(), 0);
+}
+
+fn salary_category_id() -> CategoryId {
+    CategoryId::from_str(SALARY_ID).expect("valid UUID")
 }

@@ -5,12 +5,16 @@
 //!   `Authorization: Bearer` JWT, 400 on an invalid payload),
 //! - `GET /transactions` - list the authenticated user's own transactions,
 //!   newest first, returns 200 + a JSON array (401 without a valid
-//!   `Authorization: Bearer` JWT).
+//!   `Authorization: Bearer` JWT),
+//! - `DELETE /transactions/{id}` - delete one of the authenticated user's
+//!   own transactions, returns 204 (401 without a valid bearer JWT, 400 on
+//!   a malformed id, 404 when no such transaction exists for this user).
+//!   The pre-computed monthly summaries are retracted atomically.
 
 use std::sync::Arc;
 
 use axum::body::Bytes;
-use axum::extract::State;
+use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
@@ -30,13 +34,17 @@ pub struct TransactionsState {
     service: Arc<TransactionService>,
 }
 
-/// Builds the transactions router with `POST /transactions` and
-/// `GET /transactions`.
+/// Builds the transactions router with `POST /transactions`,
+/// `GET /transactions` and `DELETE /transactions/{id}`.
 pub fn transactions_router(service: Arc<TransactionService>) -> Router {
     Router::new()
         .route(
             "/transactions",
             post(create_transaction).get(list_transactions),
+        )
+        .route(
+            "/transactions/{id}",
+            axum::routing::delete(delete_transaction),
         )
         .with_state(TransactionsState { service })
 }
@@ -137,6 +145,9 @@ async fn create_transaction(
             TransactionServiceError::Validation(_) => {
                 error_response(StatusCode::BAD_REQUEST, err.to_string())
             }
+            TransactionServiceError::NotFound => {
+                error_response(StatusCode::NOT_FOUND, err.to_string())
+            }
             TransactionServiceError::Storage(_) => {
                 error_response(StatusCode::INTERNAL_SERVER_ERROR, err.to_string())
             }
@@ -161,6 +172,38 @@ async fn list_transactions(State(state): State<TransactionsState>, headers: Head
             }
             TransactionServiceError::Validation(_) => {
                 error_response(StatusCode::BAD_REQUEST, err.to_string())
+            }
+            TransactionServiceError::NotFound => {
+                error_response(StatusCode::NOT_FOUND, err.to_string())
+            }
+            TransactionServiceError::Storage(_) => {
+                error_response(StatusCode::INTERNAL_SERVER_ERROR, err.to_string())
+            }
+        },
+    }
+}
+
+async fn delete_transaction(
+    State(state): State<TransactionsState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    // Authentication first: no valid bearer token -> 401.
+    let Some(token) = bearer_token(&headers) else {
+        return error_response(StatusCode::UNAUTHORIZED, "missing bearer token");
+    };
+
+    match state.service.delete(&token, &id).await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(err) => match err {
+            TransactionServiceError::Unauthorized => {
+                error_response(StatusCode::UNAUTHORIZED, err.to_string())
+            }
+            TransactionServiceError::Validation(_) => {
+                error_response(StatusCode::BAD_REQUEST, err.to_string())
+            }
+            TransactionServiceError::NotFound => {
+                error_response(StatusCode::NOT_FOUND, err.to_string())
             }
             TransactionServiceError::Storage(_) => {
                 error_response(StatusCode::INTERNAL_SERVER_ERROR, err.to_string())
