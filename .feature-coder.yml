@@ -33,3 +33,29 @@ zones:
   frontend-feature:
     - frontend/src/**
     - frontend/tests/**
+
+# Setup commands run in the sandbox before the agent starts; their output is
+# never sent to the agent. They warm caches so the agent's own runs are fast.
+# Commands run from the repository root in a single shell — use subshells so
+# a `cd` does not leak into the next command. `|| true` on the build: a ticket
+# branch may not compile yet — the agent must see those errors itself.
+setup:
+  backend:
+    - (cd backend && cargo fetch)
+    - (cd backend && cargo build --workspace) || true
+  frontend:
+    - (cd frontend && npm ci)
+
+# Check commands exposed to the agent as `fc-check <project>`. The wrapper
+# prints a short summary; full output lands in /tmp/fc-check/<project>.log.
+# Backend tests that need Postgres skip themselves when DATABASE_URL is
+# unset; CI judges the full suite.
+checks:
+  backend:
+    - cd backend && cargo fmt --all -- --check
+    - cd backend && cargo clippy --workspace --all-targets -- -D warnings
+    - cd backend && cargo test --workspace
+  frontend:
+    - cd frontend && npm run lint
+    - cd frontend && npx tsc --noEmit -p tsconfig.app.json
+    - cd frontend && npm test -- --no-watch --no-progress
