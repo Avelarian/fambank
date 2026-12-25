@@ -15,7 +15,7 @@ use chrono::NaiveDate;
 
 use crate::domain::category::CategoryId;
 use crate::domain::claims::Claims;
-use crate::domain::transaction::{Money, Note, Transaction, TransactionType};
+use crate::domain::transaction::{Money, Note, Transaction, TransactionId, TransactionType};
 use crate::ports::{Clock, RepositoryError, TokenIssuer, TransactionRepository};
 
 /// A request to create a transaction. The fields are still unvalidated wire
@@ -65,6 +65,8 @@ pub enum TransactionServiceError {
     Unauthorized,
     /// The request failed validation (bad amount, category_id, note, date or type).
     Validation(String),
+    /// No transaction with the given id exists for the authenticated user.
+    NotFound,
     /// An unexpected infrastructure failure.
     Storage(String),
 }
@@ -74,6 +76,7 @@ impl fmt::Display for TransactionServiceError {
         match self {
             Self::Unauthorized => f.write_str("unauthorized"),
             Self::Validation(msg) => write!(f, "validation failed: {msg}"),
+            Self::NotFound => f.write_str("transaction not found"),
             Self::Storage(msg) => write!(f, "internal error: {msg}"),
         }
     }
@@ -186,6 +189,33 @@ impl TransactionService {
             })?;
         transactions.sort_by_key(|t| std::cmp::Reverse(t.date()));
         Ok(transactions)
+    }
+
+    /// Deletes the transaction `transaction_id` owned by the bearer-token
+    /// subject.
+    ///
+    /// The pre-computed monthly summary is updated atomically with the
+    /// delete by the repository (spec 002, ticket T4). Returns
+    /// [`TransactionServiceError::Unauthorized`] when the token is
+    /// missing/invalid/expired, [`TransactionServiceError::Validation`] for
+    /// a malformed id and [`TransactionServiceError::NotFound`] when no such
+    /// transaction exists for the authenticated user.
+    pub async fn delete(
+        &self,
+        token: &str,
+        transaction_id: &str,
+    ) -> Result<(), TransactionServiceError> {
+        let claims = self.authenticate(token)?;
+        let id = TransactionId::from_str(transaction_id)
+            .map_err(|e| TransactionServiceError::Validation(e.to_string()))?;
+        self.transactions
+            .delete(claims.sub(), id)
+            .await
+            .map_err(|e| match e {
+                RepositoryError::NotFound => TransactionServiceError::NotFound,
+                RepositoryError::Storage(msg) => TransactionServiceError::Storage(msg),
+                other => TransactionServiceError::Storage(other.to_string()),
+            })
     }
 }
 

@@ -23,7 +23,26 @@
 //!   unknown id, 409 on a duplicate name, 401 without a valid bearer JWT),
 //! - `DELETE /categories/{id}` — delete a category (204 when unreferenced, 409
 //!   when transactions reference it, 404 on an unknown id, 401 without a
-//!   valid bearer JWT).
+//!   valid bearer JWT),
+//!
+//! and the metrics endpoints (spec 002, ticket T4), all scoped to the
+//! authenticated user and reading the pre-computed `monthly_summaries` table
+//!
+//! - `GET /metrics/spending-by-category?month=YYYY-MM` — per-category totals
+//!   for the month, default current month (200, 401 without a valid JWT, 400
+//!   on a malformed month),
+//! - `GET /metrics/savings-rate?month=YYYY-MM` — income, expenses, net (€ and
+//!   %) for the month (200, 401, 400),
+//! - `GET /metrics/monthly-overview?month=YYYY-MM` — income, expenses, net,
+//!   transaction count (200, 401, 400),
+//! - `GET /metrics/category-trends?category_id={id}&months={n}` — monthly
+//!   totals of the category over the last n months, default 3 (200, 400 on a
+//!   malformed/missing category_id, invalid months or malformed month, 404
+//!   on an unknown category id, 401 without a valid JWT).
+//!
+//! Transactions can also be deleted again: `DELETE /transactions/{id}` keeps
+//! the pre-computed summaries in sync atomically (204, 404 on an unknown or
+//! foreign id, 400 on a malformed id, 401 without a valid bearer JWT).
 
 use std::sync::Arc;
 
@@ -38,13 +57,19 @@ use crate::application::auth_service::{
     AuthError, AuthService, AuthSession, LoginRequest, RegisterRequest,
 };
 use crate::application::category_service::CategoryService;
+use crate::application::metrics_service::MetricsService;
 use crate::application::transaction_service::TransactionService;
 
 mod categories;
+mod metrics;
 mod transactions;
 
 pub use categories::{
     categories_router, CategoriesState, CategoryDto, CreateCategoryBody, RenameCategoryBody,
+};
+pub use metrics::{
+    metrics_router, CategorySpendingDto, CategoryTrendDto, MetricsState, MonthlyOverviewDto,
+    SavingsRateDto,
 };
 pub use transactions::{transactions_router, CreateTransactionBody, TransactionDto};
 
@@ -118,16 +143,18 @@ pub fn auth_router(auth: Arc<AuthService>) -> Router {
 }
 
 /// Builds the whole application router: auth endpoints, the transaction
-/// endpoints and the category management endpoints.
+/// endpoints, the category management endpoints and the metrics endpoints.
 pub fn app_router(
     auth: Arc<AuthService>,
     transactions: Arc<TransactionService>,
     categories: Arc<CategoryService>,
+    metrics: Arc<MetricsService>,
 ) -> Router {
     Router::new()
         .merge(auth_router(auth))
         .merge(transactions_router(transactions))
         .merge(categories_router(categories))
+        .merge(metrics_router(metrics))
 }
 
 async fn register(

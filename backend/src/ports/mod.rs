@@ -52,11 +52,27 @@ pub trait UserRepository: Send + Sync {
 }
 
 /// Persistence port for transactions.
+///
+/// Implementations must keep the pre-computed `monthly_summaries` rows in
+/// sync atomically with the transaction write (spec 002, ticket T4): `save`
+/// adds the transaction's amount to its (user, month, category) summary row
+/// and `delete` subtracts it again, both in the same storage transaction.
 #[async_trait]
 pub trait TransactionRepository: Send + Sync {
-    /// Persists a new transaction.
+    /// Persists a new transaction and atomically updates the monthly summary
+    /// of its (user, month, category).
     async fn save(&self, transaction: &Transaction) -> Result<(), RepositoryError>;
 
     /// Lists all transactions owned by `user_id`, newest first.
     async fn list_for_user(&self, user_id: UserId) -> Result<Vec<Transaction>, RepositoryError>;
+
+    /// Deletes the transaction `transaction_id` owned by `user_id` and
+    /// atomically removes its amount from the monthly summary. Returns
+    /// [`RepositoryError::NotFound`] when no such transaction exists for
+    /// that user.
+    async fn delete(
+        &self,
+        user_id: UserId,
+        transaction_id: crate::domain::transaction::TransactionId,
+    ) -> Result<(), RepositoryError>;
 }

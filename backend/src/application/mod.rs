@@ -3,4 +3,5 @@
 
 pub mod auth_service;
 pub mod category_service;
+pub mod metrics_service;
 pub mod transaction_service;
