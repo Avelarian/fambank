@@ -94,6 +94,86 @@ jobs:
         run: npm audit --audit-level=high
         working-directory: frontend
 
+  e2e:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: fambank
+          POSTGRES_PASSWORD: fambank
+          POSTGRES_DB: fambank_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U fambank -d fambank_test"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build backend (debug)
+        run: cargo build --bin fambank-backend
+
+      - name: Start backend
+        run: |
+          DATABASE_URL=postgres://fambank:fambank@localhost:5432/fambank_test \
+          JWT_SECRET=ci-e2e-secret BIND=127.0.0.1:8080 \
+          nohup ./target/debug/fambank-backend > /tmp/backend.log 2>&1 &
+          for i in $(seq 1 30); do
+            curl -s -o /dev/null http://127.0.0.1:8080/ && break
+            sleep 1
+          done
+          curl -s -o /dev/null -w 'backend HTTP %{http_code}\n' http://127.0.0.1:8080/
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - run: npm ci
+        working-directory: frontend
+
+      - name: Install Playwright chromium
+        run: npx playwright install --with-deps chromium
+        working-directory: frontend
+
+      - name: Start frontend (ng serve)
+        run: |
+          nohup npm start -- --port 4200 --host 127.0.0.1 > /tmp/frontend.log 2>&1 &
+          for i in $(seq 1 90); do
+            curl -s -o /dev/null http://127.0.0.1:4200/ && break
+            sleep 1
+          done
+          curl -s -o /dev/null -w 'frontend HTTP %{http_code}\n' http://127.0.0.1:4200/
+        working-directory: frontend
+
+      - name: Playwright e2e smoke
+        run: npx playwright test
+        working-directory: frontend
+
+      - name: Diagnose CORS preflight
+        if: failure()
+        run: |
+          curl -s -i -X OPTIONS http://127.0.0.1:8080/auth/login \
+            -H 'Origin: http://localhost:4200' \
+            -H 'Access-Control-Request-Method: POST' \
+            -H 'Access-Control-Request-Headers: content-type' | head -20
+          echo '--- backend log tail ---'
+          tail -20 /tmp/backend.log
+
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: playwright-results
+          path: frontend/test-results
+
   security:
     runs-on: ubuntu-latest
     steps:
