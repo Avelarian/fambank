@@ -1,16 +1,50 @@
 //! Inbound HTTP adapter: exposes the auth gateway endpoints
 //!
-//! - `POST /auth/register` — create a user, returns 201 + JWT (409 on
+//! - `POST /auth/register` - create a user, returns 201 + JWT (409 on
 //!   duplicate email, 400 on invalid input),
-//! - `POST /auth/login` — verify credentials, returns 200 + JWT (401 on
+//! - `POST /auth/login` - verify credentials, returns 200 + JWT (401 on
 //!   wrong credentials),
 //!
-//! and the transaction endpoints
+//! the transaction endpoints
 //!
-//! - `POST /transactions` — create a transaction for the authenticated user
+//! - `POST /transactions` - create a transaction for the authenticated user
 //!   (201, 401 without a valid bearer JWT, 400 on an invalid payload),
-//! - `GET /transactions` — list the authenticated user's own transactions,
-//!   newest first (200, 401 without a valid bearer JWT).
+//! - `GET /transactions` - list the authenticated user's own transactions,
+//!   newest first (200, 401 without a valid bearer JWT),
+//! - `DELETE /transactions/{id}` - delete one of the authenticated user's
+//!   own transactions (204, 404 on an unknown id, 400 on a malformed id,
+//!   401 without a valid bearer JWT); the pre-computed monthly summaries
+//!   are retracted atomically,
+//!
+//! the category management endpoints (spec 002, ticket T3)
+//!
+//! - `GET /categories` - list all categories, predefined + custom (200, 401
+//!   without a valid bearer JWT),
+//! - `POST /categories` - create a custom category (201, 409 on a duplicate
+//!   name, 400 on an invalid payload, 401 without a valid bearer JWT),
+//! - `PUT /categories/{id}` - rename a category; transactions referencing it
+//!   automatically show the new name via the foreign key (200, 404 on an
+//!   unknown id, 409 on a duplicate name, 401 without a valid bearer JWT),
+//! - `DELETE /categories/{id}` - delete a category (204 when unreferenced, 409
+//!   when transactions reference it, 404 on an unknown id, 401 without a
+//!   valid bearer JWT),
+//!
+//! and the metrics endpoints (spec 002, ticket T4)
+//!
+//! - `GET /metrics/spending-by-category?month=YYYY-MM` - per-category totals
+//!   for the month (200, 401 without a valid bearer JWT, 400 on a malformed
+//!   month),
+//! - `GET /metrics/savings-rate?month=YYYY-MM` - income, expenses, net
+//!   savings and the savings rate in percent for the month (200, 401, 400),
+//! - `GET /metrics/monthly-overview?month=YYYY-MM` - income, expenses, net
+//!   and transaction count for the month (200, 401, 400),
+//! - `GET /metrics/category-trends?category_id={id}&months={n}` - monthly
+//!   totals for one category over the last n months (200, 400 on malformed
+//!   parameters, 404 on an unknown category, 401 without a valid JWT).
+//!
+//! All metrics endpoints default `month` to the current month, read from
+//! the pre-computed `monthly_summaries` table and scope data to the
+//! authenticated user.
 
 use std::sync::Arc;
 
@@ -24,10 +58,21 @@ use serde::{Deserialize, Serialize};
 use crate::application::auth_service::{
     AuthError, AuthService, AuthSession, LoginRequest, RegisterRequest,
 };
+use crate::application::category_service::CategoryService;
+use crate::application::metrics_service::MetricsService;
 use crate::application::transaction_service::TransactionService;
 
+mod categories;
+mod metrics;
 mod transactions;
 
+pub use categories::{
+    categories_router, CategoriesState, CategoryDto, CreateCategoryBody, RenameCategoryBody,
+};
+pub use metrics::{
+    metrics_router, CategorySpendingDto, CategoryTrendDto, MetricsState, MonthlyOverviewDto,
+    SavingsRateDto,
+};
 pub use transactions::{transactions_router, CreateTransactionBody, TransactionDto};
 
 /// Body of `POST /auth/register`.
@@ -99,12 +144,19 @@ pub fn auth_router(auth: Arc<AuthService>) -> Router {
         .with_state(auth)
 }
 
-/// Builds the whole application router: auth endpoints plus the transaction
-/// endpoints.
-pub fn app_router(auth: Arc<AuthService>, transactions: Arc<TransactionService>) -> Router {
+/// Builds the whole application router: auth endpoints, the transaction
+/// endpoints, the category management endpoints and the metrics endpoints.
+pub fn app_router(
+    auth: Arc<AuthService>,
+    transactions: Arc<TransactionService>,
+    categories: Arc<CategoryService>,
+    metrics: Arc<MetricsService>,
+) -> Router {
     Router::new()
         .merge(auth_router(auth))
         .merge(transactions_router(transactions))
+        .merge(categories_router(categories))
+        .merge(metrics_router(metrics))
 }
 
 async fn register(

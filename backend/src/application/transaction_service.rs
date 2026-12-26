@@ -13,8 +13,9 @@ use std::sync::Arc;
 
 use chrono::NaiveDate;
 
+use crate::domain::category::CategoryId;
 use crate::domain::claims::Claims;
-use crate::domain::transaction::{Category, Money, Note, Transaction, TransactionType};
+use crate::domain::transaction::{Money, Note, Transaction, TransactionId, TransactionType};
 use crate::ports::{Clock, RepositoryError, TokenIssuer, TransactionRepository};
 
 /// A request to create a transaction. The fields are still unvalidated wire
@@ -24,8 +25,10 @@ pub struct CreateTransactionRequest {
     /// The amount in major units (e.g. `12.34`). Must be positive and have
     /// at most two decimal places; the sign is derived from the type.
     pub amount: f64,
-    /// The category (non-empty, at most [`CATEGORY_MAX_LEN`](crate::domain::transaction::CATEGORY_MAX_LEN) chars).
-    pub category: String,
+    /// The id (UUID) of the category the transaction belongs to, or `None`
+    /// for an uncategorized transaction. A malformed UUID is a validation
+    /// error.
+    pub category_id: Option<String>,
     /// A free-form note (may be empty).
     pub note: String,
     /// The transaction date in ISO format (`YYYY-MM-DD`).
@@ -38,14 +41,14 @@ impl CreateTransactionRequest {
     /// Creates a creation request from raw wire values.
     pub fn new(
         amount: f64,
-        category: String,
+        category_id: Option<String>,
         note: String,
         date: String,
         transaction_type: String,
     ) -> Self {
         Self {
             amount,
-            category,
+            category_id,
             note,
             date,
             transaction_type,
@@ -60,8 +63,10 @@ pub enum TransactionServiceError {
     /// The bearer token is missing, malformed, has a bad signature or is
     /// expired. A single variant so callers cannot distinguish the causes.
     Unauthorized,
-    /// The request failed validation (bad amount, category, note, date or type).
+    /// The request failed validation (bad amount, category_id, note, date or type).
     Validation(String),
+    /// No transaction with the given id exists for the authenticated user.
+    NotFound,
     /// An unexpected infrastructure failure.
     Storage(String),
 }
@@ -71,6 +76,7 @@ impl fmt::Display for TransactionServiceError {
         match self {
             Self::Unauthorized => f.write_str("unauthorized"),
             Self::Validation(msg) => write!(f, "validation failed: {msg}"),
+            Self::NotFound => f.write_str("transaction not found"),
             Self::Storage(msg) => write!(f, "internal error: {msg}"),
         }
     }
@@ -124,8 +130,15 @@ impl TransactionService {
         let user_id = claims.sub();
 
         let cents = amount_to_cents(request.amount).map_err(TransactionServiceError::Validation)?;
-        let category = Category::new(&request.category)
-            .map_err(|e| TransactionServiceError::Validation(e.to_string()))?;
+        let category_id = request
+            .category_id
+            .as_deref()
+            .map(|raw| {
+                CategoryId::from_str(raw)
+                    .map_err(|_| format!("invalid category_id '{raw}': expected a UUID"))
+            })
+            .transpose()
+            .map_err(TransactionServiceError::Validation)?;
         let note = Note::new(&request.note)
             .map_err(|e| TransactionServiceError::Validation(e.to_string()))?;
         let date = parse_date(&request.date).map_err(TransactionServiceError::Validation)?;
@@ -141,7 +154,7 @@ impl TransactionService {
         let transaction = Transaction::create(
             user_id,
             signed_amount,
-            category,
+            category_id,
             note,
             date,
             transaction_type,
@@ -176,6 +189,27 @@ impl TransactionService {
             })?;
         transactions.sort_by_key(|t| std::cmp::Reverse(t.date()));
         Ok(transactions)
+    }
+
+    /// Deletes the transaction `id` owned by the bearer-token subject.
+    ///
+    /// The pre-computed monthly summary is retracted atomically by the
+    /// repository. Returns [`TransactionServiceError::NotFound`] when no
+    /// such transaction exists for this user (other users' transactions are
+    /// indistinguishable from unknown ids), [`TransactionServiceError::Unauthorized`]
+    /// when the token is missing/invalid/expired and
+    /// [`TransactionServiceError::Validation`] for a malformed id.
+    pub async fn delete(&self, token: &str, id: &str) -> Result<(), TransactionServiceError> {
+        let claims = self.authenticate(token)?;
+        let transaction_id = TransactionId::from_str(id)
+            .map_err(|e| TransactionServiceError::Validation(e.to_string()))?;
+        self.transactions
+            .delete(claims.sub(), transaction_id)
+            .await
+            .map_err(|e| match e {
+                RepositoryError::NotFound => TransactionServiceError::NotFound,
+                other => TransactionServiceError::Storage(other.to_string()),
+            })
     }
 }
 

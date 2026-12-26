@@ -1,0 +1,105 @@
+<main class="categories-page">
+  <section class="panel" aria-label="Add a category">
+    <h2>Add a category</h2>
+    <form class="create-form" [formGroup]="createForm" (ngSubmit)="submit()" novalidate>
+      <label class="field">
+        <span class="field-label">Name</span>
+        <input
+          type="text"
+          formControlName="name"
+          maxlength="64"
+          placeholder="e.g. Groceries"
+          autocomplete="off"
+        />
+      </label>
+      @if (createForm.controls.name.touched && createForm.controls.name.invalid) {
+        <p class="error" role="alert">A name is required (max 64 characters).</p>
+      }
+      <label class="field">
+        <span class="field-label">Type</span>
+        <select formControlName="type">
+          <option value="expense">expense</option>
+          <option value="income">income</option>
+        </select>
+      </label>
+      <button type="submit" [disabled]="creating()">
+        {{ creating() ? 'Adding...' : 'Add category' }}
+      </button>
+    </form>
+    @if (createError(); as message) {
+      <p class="error" role="alert">{{ message }}</p>
+    }
+  </section>
+
+  <section class="panel" aria-label="Categories">
+    <div class="panel-header">
+      <h1>Categories</h1>
+      <button type="button" class="refresh" (click)="load()" [disabled]="loading()">Refresh</button>
+    </div>
+
+    @if (error(); as message) {
+      <p class="error" role="alert">{{ message }}</p>
+    }
+
+    @if (renameError(); as message) {
+      <p class="error" role="alert">{{ message }}</p>
+    }
+
+    @if (deleteError(); as message) {
+      <p class="error" role="alert">{{ message }}</p>
+    }
+
+    @if (loading()) {
+      <p class="status">Loading categories...</p>
+    } @else if (categories().length === 0) {
+      <p class="status">No categories yet.</p>
+    } @else {
+      <ul class="category-list">
+        @for (category of categories(); track category.id) {
+          <li class="category" [class.income]="category.type === 'income'">
+            @if (editingId() === category.id) {
+              <input
+                class="rename-input"
+                type="text"
+                maxlength="64"
+                aria-label="Rename category"
+                [value]="editingName()"
+                (input)="onRenameInput($event)"
+                (blur)="saveRename(category)"
+                (keydown.enter)="saveRename(category)"
+                (keydown.escape)="cancelRename()"
+              />
+            } @else {
+              <button
+                type="button"
+                class="name name-button"
+                title="Click to rename"
+                (click)="startRename(category)"
+              >
+                {{ category.name }}
+              </button>
+            }
+            <span class="badge" [class.predefined]="category.is_predefined">
+              {{ category.is_predefined ? 'predefined' : 'custom' }}
+            </span>
+            <span class="type">{{ category.type }}</span>
+            <button
+              type="button"
+              class="delete"
+              aria-label="Delete category"
+              [disabled]="deletingId() === category.id || isReferenced(category)"
+              [title]="
+                isReferenced(category)
+                  ? 'This category is referenced by transactions and cannot be deleted.'
+                  : 'Delete category'
+              "
+              (click)="deleteCategory(category)"
+            >
+              {{ deletingId() === category.id ? 'Deleting...' : 'Delete' }}
+            </button>
+          </li>
+        }
+      </ul>
+    }
+  </section>
+</main>

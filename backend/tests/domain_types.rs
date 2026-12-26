@@ -3,10 +3,10 @@
 use std::str::FromStr;
 
 use chrono::NaiveDate;
+use fambank_backend::domain::category::CategoryId;
 use fambank_backend::domain::claims::Claims;
 use fambank_backend::domain::transaction::{
-    Category, CategoryError, Money, Note, NoteError, Transaction, TransactionError, TransactionId,
-    TransactionType,
+    Money, Note, NoteError, Transaction, TransactionError, TransactionId, TransactionType,
 };
 use fambank_backend::domain::user::{
     Email, EmailError, PasswordHash, PasswordHashError, User, UserId,
@@ -114,12 +114,23 @@ fn money_is_integer_cents_with_exact_display() {
 }
 
 #[test]
-fn category_is_bounded_to_64_chars_and_non_empty() {
-    assert!(Category::new("a".repeat(64)).is_ok());
-    assert_eq!(Category::new("a".repeat(65)), Err(CategoryError::TooLong));
-    assert_eq!(Category::new(""), Err(CategoryError::Empty));
-    let cat = Category::new("groceries").unwrap();
-    assert_eq!(cat.as_str(), "groceries");
+fn category_id_roundtrips_through_display_and_from_str() {
+    let id = CategoryId::new();
+    assert_eq!(CategoryId::from_str(&id.to_string()).unwrap(), id);
+    assert!(CategoryId::from_str("not-a-uuid").is_err());
+}
+
+#[test]
+fn transaction_references_a_category_by_id() {
+    let food = CategoryId::from_str("00000000-0000-0000-0000-000000000001").unwrap();
+    let tx = sample_transaction(Money::from_cents(-2599), Some(food)).expect("non-zero amount");
+    assert_eq!(tx.category_id(), Some(food));
+}
+
+#[test]
+fn transaction_may_be_uncategorized() {
+    let tx = sample_transaction(Money::from_cents(-2599), None).expect("non-zero amount");
+    assert_eq!(tx.category_id(), None);
 }
 
 #[test]
@@ -129,11 +140,14 @@ fn note_is_bounded_to_500_chars_and_may_be_empty() {
     assert_eq!(Note::new("a".repeat(501)), Err(NoteError::TooLong));
 }
 
-fn sample_transaction(amount: Money) -> Result<Transaction, TransactionError> {
+fn sample_transaction(
+    amount: Money,
+    category_id: Option<CategoryId>,
+) -> Result<Transaction, TransactionError> {
     Transaction::create(
         UserId::new(),
         amount,
-        Category::new("groceries").unwrap(),
+        category_id,
         Note::new("weekly shop").unwrap(),
         NaiveDate::from_ymd_opt(2024, 1, 15).unwrap(),
         TransactionType::Expense,
@@ -142,9 +156,9 @@ fn sample_transaction(amount: Money) -> Result<Transaction, TransactionError> {
 
 #[test]
 fn transaction_create_builds_a_transaction_with_fresh_id() {
-    let tx = sample_transaction(Money::from_cents(-2599)).expect("non-zero amount");
+    let tx = sample_transaction(Money::from_cents(-2599), None).expect("non-zero amount");
     assert_eq!(tx.amount(), Money::from_cents(-2599));
-    assert_eq!(tx.category().as_str(), "groceries");
+    assert_eq!(tx.category_id(), None);
     assert_eq!(tx.note().as_str(), "weekly shop");
     assert_eq!(tx.date(), NaiveDate::from_ymd_opt(2024, 1, 15).unwrap());
     assert_eq!(tx.transaction_type(), TransactionType::Expense);
@@ -154,7 +168,7 @@ fn transaction_create_builds_a_transaction_with_fresh_id() {
 #[test]
 fn transaction_create_rejects_zero_amount() {
     assert_eq!(
-        sample_transaction(Money::ZERO).unwrap_err(),
+        sample_transaction(Money::ZERO, None).unwrap_err(),
         TransactionError::ZeroAmount
     );
 }

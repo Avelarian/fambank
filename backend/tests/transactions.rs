@@ -6,6 +6,7 @@
 //! The tests wire the real auth service (in-memory users, argon2, HS256) and
 //! a stub `TransactionRepository` that records what was persisted.
 
+use std::str::FromStr;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
@@ -17,17 +18,26 @@ use tower::ServiceExt;
 
 use fambank_backend::adapters::http::app_router;
 use fambank_backend::adapters::jwt::Hs256TokenIssuer;
-use fambank_backend::adapters::memory::InMemoryUserRepository;
+use fambank_backend::adapters::memory::{EmptyMetricsRepository, InMemoryUserRepository};
 use fambank_backend::adapters::password::Argon2PasswordHasher;
 use fambank_backend::application::auth_service::AuthService;
+use fambank_backend::application::category_service::CategoryService;
+use fambank_backend::application::metrics_service::MetricsService;
 use fambank_backend::application::transaction_service::TransactionService;
+use fambank_backend::domain::category::{
+    Category, CategoryId, CategoryName, CategoryRepository, CategoryRepositoryError,
+};
 use fambank_backend::domain::claims::Claims;
-use fambank_backend::domain::transaction::Transaction;
+use fambank_backend::domain::transaction::{Transaction, TransactionId};
 use fambank_backend::domain::user::{Email, UserId};
 use fambank_backend::ports::{Clock, RepositoryError, TokenIssuer, TransactionRepository};
 
 const NOW: u64 = 1_700_000_000;
 const SECRET: &str = "transactions-test-secret";
+
+/// Predefined category ids seeded by the categories migration.
+const FOOD_ID: &str = "00000000-0000-0000-0000-000000000001";
+const SALARY_ID: &str = "00000000-0000-0000-0000-000000000009";
 
 struct FixedClock(u64);
 
@@ -66,6 +76,50 @@ impl TransactionRepository for StubTransactionRepository {
             .cloned()
             .collect())
     }
+
+    async fn delete(
+        &self,
+        _user_id: UserId,
+        _transaction_id: TransactionId,
+    ) -> Result<(), RepositoryError> {
+        Err(RepositoryError::NotFound)
+    }
+}
+
+/// Minimal category stub: the transaction tests never touch `/categories`.
+struct StubCategoryRepository;
+
+#[async_trait]
+impl CategoryRepository for StubCategoryRepository {
+    async fn save(&self, _category: &Category) -> Result<(), CategoryRepositoryError> {
+        Err(CategoryRepositoryError::Storage("unused stub".to_string()))
+    }
+
+    async fn find_by_id(
+        &self,
+        _id: CategoryId,
+    ) -> Result<Option<Category>, CategoryRepositoryError> {
+        Ok(None)
+    }
+
+    async fn find_by_name(
+        &self,
+        _name: &CategoryName,
+    ) -> Result<Option<Category>, CategoryRepositoryError> {
+        Ok(None)
+    }
+
+    async fn list_all(&self) -> Result<Vec<Category>, CategoryRepositoryError> {
+        Ok(Vec::new())
+    }
+
+    async fn update(&self, _category: &Category) -> Result<(), CategoryRepositoryError> {
+        Err(CategoryRepositoryError::NotFound)
+    }
+
+    async fn delete(&self, _id: CategoryId) -> Result<(), CategoryRepositoryError> {
+        Err(CategoryRepositoryError::NotFound)
+    }
 }
 
 fn app() -> (Router, Arc<StubTransactionRepository>) {
@@ -83,7 +137,21 @@ fn app() -> (Router, Arc<StubTransactionRepository>) {
         tokens.clone(),
         clock.clone(),
     ));
-    (app_router(auth, service), repo)
+    let category_service = Arc::new(CategoryService::new(
+        Arc::new(StubCategoryRepository),
+        tokens.clone(),
+        clock.clone(),
+    ));
+    let metrics_service = Arc::new(MetricsService::new(
+        Arc::new(EmptyMetricsRepository::new()),
+        Arc::new(StubCategoryRepository),
+        tokens.clone(),
+        clock.clone(),
+    ));
+    (
+        app_router(auth, service, category_service, metrics_service),
+        repo,
+    )
 }
 
 async fn post_json(
@@ -144,7 +212,7 @@ async fn register(app: &Router, email: &str) -> (String, String) {
 fn valid_payload() -> Value {
     json!({
         "amount": 12.34,
-        "category": "groceries",
+        "category_id": FOOD_ID,
         "note": "weekly shop",
         "date": "2025-03-01",
         "type": "expense",
@@ -165,7 +233,7 @@ async fn create_expense_with_a_valid_jwt_returns_201_and_persists_it() {
     assert_eq!(body["type"], "expense");
     assert_eq!(body["amount"], "-12.34");
     assert_eq!(body["amount_cents"], -1234);
-    assert_eq!(body["category"], "groceries");
+    assert_eq!(body["category_id"], FOOD_ID);
     assert_eq!(body["note"], "weekly shop");
     assert_eq!(body["date"], "2025-03-01");
     assert_eq!(body["id"].as_str().unwrap().len(), 36);
@@ -175,6 +243,10 @@ async fn create_expense_with_a_valid_jwt_returns_201_and_persists_it() {
     assert_eq!(saved.len(), 1);
     assert_eq!(saved[0].user_id().to_string(), user_id);
     assert_eq!(saved[0].amount().to_cents(), -1234);
+    assert_eq!(
+        saved[0].category_id(),
+        Some(CategoryId::from_str(FOOD_ID).unwrap())
+    );
     assert_eq!(saved[0].id().to_string(), body["id"].as_str().unwrap());
 }
 
@@ -186,7 +258,7 @@ async fn create_income_returns_a_positive_amount() {
     let mut payload = valid_payload();
     payload["amount"] = json!(5);
     payload["type"] = json!("income");
-    payload["category"] = json!("salary");
+    payload["category_id"] = json!(SALARY_ID);
     payload["note"] = json!("");
 
     let (status, body) = post_json(&app, "/transactions", Some(&token), payload).await;
@@ -195,8 +267,39 @@ async fn create_income_returns_a_positive_amount() {
     assert_eq!(body["type"], "income");
     assert_eq!(body["amount"], "5.00");
     assert_eq!(body["amount_cents"], 500);
+    assert_eq!(body["category_id"], SALARY_ID);
     assert_eq!(body["note"], "");
     assert_eq!(repo.saved()[0].amount().to_cents(), 500);
+}
+
+#[tokio::test]
+async fn a_null_category_id_creates_an_uncategorized_transaction() {
+    let (app, repo) = app();
+    let (token, _) = register(&app, "dad@example.com").await;
+
+    let mut payload = valid_payload();
+    payload["category_id"] = Value::Null;
+
+    let (status, body) = post_json(&app, "/transactions", Some(&token), payload).await;
+
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(body["category_id"], Value::Null);
+    assert_eq!(repo.saved()[0].category_id(), None);
+}
+
+#[tokio::test]
+async fn an_omitted_category_id_creates_an_uncategorized_transaction() {
+    let (app, repo) = app();
+    let (token, _) = register(&app, "mom@example.com").await;
+
+    let mut payload = valid_payload();
+    payload.as_object_mut().unwrap().remove("category_id");
+
+    let (status, body) = post_json(&app, "/transactions", Some(&token), payload).await;
+
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(body["category_id"], Value::Null);
+    assert_eq!(repo.saved()[0].category_id(), None);
 }
 
 #[tokio::test]
@@ -394,23 +497,15 @@ async fn an_invalid_date_is_rejected_with_400() {
 }
 
 #[tokio::test]
-async fn an_empty_category_is_rejected_with_400() {
-    let (app, _) = app();
+async fn a_malformed_category_id_is_rejected_with_400() {
+    let (app, repo) = app();
     let (token, _) = register(&app, "dad@example.com").await;
     let mut payload = valid_payload();
-    payload["category"] = json!("");
-    let (status, _) = post_json(&app, "/transactions", Some(&token), payload).await;
+    payload["category_id"] = json!("not-a-uuid");
+    let (status, body) = post_json(&app, "/transactions", Some(&token), payload).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
-}
-
-#[tokio::test]
-async fn a_too_long_category_is_rejected_with_400() {
-    let (app, _) = app();
-    let (token, _) = register(&app, "dad@example.com").await;
-    let mut payload = valid_payload();
-    payload["category"] = json!("x".repeat(65));
-    let (status, _) = post_json(&app, "/transactions", Some(&token), payload).await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(body["error"].as_str().unwrap().contains("category_id"));
+    assert!(repo.saved().is_empty());
 }
 
 #[tokio::test]
@@ -435,7 +530,7 @@ async fn malformed_json_is_rejected_with_400() {
 async fn a_missing_required_field_is_rejected_with_400() {
     let (app, repo) = app();
     let (token, _) = register(&app, "dad@example.com").await;
-    for missing in ["amount", "category", "date", "type"] {
+    for missing in ["amount", "date", "type"] {
         let mut payload = valid_payload();
         payload.as_object_mut().unwrap().remove(missing);
         let (status, _) = post_json(&app, "/transactions", Some(&token), payload).await;
