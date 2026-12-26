@@ -27,6 +27,7 @@ use fambank_backend::ports::{
     Clock, PasswordHasher, TokenIssuer, TransactionRepository, UserRepository,
 };
 use sqlx::postgres::PgPoolOptions;
+use tower_http::cors::{Any, CorsLayer};
 use uuid::Uuid;
 
 #[tokio::main]
@@ -78,7 +79,23 @@ async fn main() {
         clock.clone(),
     ));
     let metrics_service = Arc::new(MetricsService::new(metrics, categories, tokens, clock));
-    let app = app_router(auth, transaction_service, category_service, metrics_service);
+    let app = app_router(auth, transaction_service, category_service, metrics_service).layer(
+        // Dev-server origins: the Angular dev server serves the UI on :4200
+        // while the API listens on :8080, so browsers need explicit CORS.
+        CorsLayer::new()
+            .allow_origin(
+                "http://localhost:4200"
+                    .parse::<axum::http::HeaderValue>()
+                    .expect("valid origin"),
+            )
+            .allow_origin(
+                "http://127.0.0.1:4200"
+                    .parse::<axum::http::HeaderValue>()
+                    .expect("valid origin"),
+            )
+            .allow_methods(Any)
+            .allow_headers(Any),
+    );
 
     let listener = tokio::net::TcpListener::bind(&bind)
         .await
