@@ -70,6 +70,7 @@ async fn main() {
     ));
     let transaction_service = Arc::new(TransactionService::new(
         transactions,
+        categories.clone(),
         tokens.clone(),
         clock.clone(),
     ));

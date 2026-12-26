@@ -70,12 +70,13 @@ fn app() -> Router {
         clock.clone(),
     ));
     let store = Arc::new(InMemoryStore::new());
+    let category_repo = Arc::new(InMemoryCategoryRepository::seeded(store.clone()));
     let transaction_service = Arc::new(TransactionService::new(
         Arc::new(InMemoryTransactionRepository::new(store.clone())),
+        category_repo.clone(),
         tokens.clone(),
         clock.clone(),
     ));
-    let category_repo = Arc::new(InMemoryCategoryRepository::seeded(store.clone()));
     let category_service = Arc::new(CategoryService::new(
         category_repo.clone(),
         tokens.clone(),

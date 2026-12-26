@@ -252,6 +252,7 @@ fn app() -> (Router, Arc<StubCategoryRepository>) {
     let cat_repo = Arc::new(StubCategoryRepository::seeded(tx_repo.saved.clone()));
     let transaction_service = Arc::new(TransactionService::new(
         tx_repo,
+        cat_repo.clone(),
         tokens.clone(),
         clock.clone(),
     ));

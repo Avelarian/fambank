@@ -13,9 +13,11 @@ use std::sync::Arc;
 
 use chrono::NaiveDate;
 
-use crate::domain::category::CategoryId;
+use crate::domain::category::{CategoryId, CategoryName, CategoryRepository};
 use crate::domain::claims::Claims;
-use crate::domain::transaction::{Money, Note, Transaction, TransactionId, TransactionType};
+use crate::domain::transaction::{
+    Money, Note, Transaction, TransactionId, TransactionType, TransactionView,
+};
 use crate::ports::{Clock, RepositoryError, TokenIssuer, TransactionRepository};
 
 /// A request to create a transaction. The fields are still unvalidated wire
@@ -87,6 +89,7 @@ impl std::error::Error for TransactionServiceError {}
 /// The transaction service. Depends only on ports, held behind `Arc<dyn ...>`.
 pub struct TransactionService {
     transactions: Arc<dyn TransactionRepository>,
+    categories: Arc<dyn CategoryRepository>,
     tokens: Arc<dyn TokenIssuer>,
     clock: Arc<dyn Clock>,
 }
@@ -95,11 +98,13 @@ impl TransactionService {
     /// Creates the service.
     pub fn new(
         transactions: Arc<dyn TransactionRepository>,
+        categories: Arc<dyn CategoryRepository>,
         tokens: Arc<dyn TokenIssuer>,
         clock: Arc<dyn Clock>,
     ) -> Self {
         Self {
             transactions,
+            categories,
             tokens,
             clock,
         }
@@ -118,14 +123,16 @@ impl TransactionService {
 
     /// Creates a transaction owned by the bearer-token subject.
     ///
-    /// Returns [`TransactionServiceError::Unauthorized`] when the token is
+    /// Returns a [`TransactionView`] with the category name resolved from
+    /// `category_id` (`None` when uncategorized). Returns
+    /// [`TransactionServiceError::Unauthorized`] when the token is
     /// missing/invalid/expired and [`TransactionServiceError::Validation`] for
     /// malformed input.
     pub async fn create(
         &self,
         token: &str,
         request: CreateTransactionRequest,
-    ) -> Result<Transaction, TransactionServiceError> {
+    ) -> Result<TransactionView, TransactionServiceError> {
         let claims = self.authenticate(token)?;
         let user_id = claims.sub();
 
@@ -168,16 +175,18 @@ impl TransactionService {
                 RepositoryError::Storage(msg) => TransactionServiceError::Storage(msg),
                 other => TransactionServiceError::Storage(other.to_string()),
             })?;
-        Ok(transaction)
+        self.view_for(&transaction).await
     }
 
-    /// Lists all transactions owned by the bearer-token subject, newest first.
+    /// Lists all transactions owned by the bearer-token subject, newest
+    /// first, each as a [`TransactionView`] with the category name resolved
+    /// from `category_id` (`None` when uncategorized).
     ///
     /// Returns [`TransactionServiceError::Unauthorized`] when the token is
     /// missing/invalid/expired. The result is sorted by date descending here
     /// (a stable sort, so the repository's tie-break for equal dates is
     /// kept) so the newest-first guarantee does not depend on the repository.
-    pub async fn list(&self, token: &str) -> Result<Vec<Transaction>, TransactionServiceError> {
+    pub async fn list(&self, token: &str) -> Result<Vec<TransactionView>, TransactionServiceError> {
         let claims = self.authenticate(token)?;
         let mut transactions = self
             .transactions
@@ -188,7 +197,53 @@ impl TransactionService {
                 other => TransactionServiceError::Storage(other.to_string()),
             })?;
         transactions.sort_by_key(|t| std::cmp::Reverse(t.date()));
-        Ok(transactions)
+
+        // Resolve each distinct category id exactly once.
+        let mut names: std::collections::HashMap<CategoryId, Option<CategoryName>> =
+            std::collections::HashMap::new();
+        for transaction in &transactions {
+            if let Some(id) = transaction.category_id() {
+                if let std::collections::hash_map::Entry::Vacant(entry) = names.entry(id) {
+                    let name = self.category_name(id).await?;
+                    entry.insert(name);
+                }
+            }
+        }
+        Ok(transactions
+            .into_iter()
+            .map(|transaction| {
+                let category_name = transaction
+                    .category_id()
+                    .and_then(|id| names.get(&id).cloned().flatten());
+                TransactionView::new(transaction, category_name)
+            })
+            .collect())
+    }
+
+    /// Builds the [`TransactionView`] for a single transaction, resolving the
+    /// category name from `category_id`.
+    async fn view_for(
+        &self,
+        transaction: &Transaction,
+    ) -> Result<TransactionView, TransactionServiceError> {
+        let category_name = match transaction.category_id() {
+            Some(id) => self.category_name(id).await?,
+            None => None,
+        };
+        Ok(TransactionView::new(transaction.clone(), category_name))
+    }
+
+    /// Resolves a category id to its name; `None` when the category does not
+    /// exist (the DTO then reports an uncategorized transaction).
+    async fn category_name(
+        &self,
+        id: CategoryId,
+    ) -> Result<Option<CategoryName>, TransactionServiceError> {
+        self.categories
+            .find_by_id(id)
+            .await
+            .map(|category| category.map(|c| c.name().clone()))
+            .map_err(|e| TransactionServiceError::Storage(e.to_string()))
     }
 
     /// Deletes the transaction `id` owned by the bearer-token subject.

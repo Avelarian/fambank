@@ -25,7 +25,7 @@ use fambank_backend::application::category_service::CategoryService;
 use fambank_backend::application::metrics_service::MetricsService;
 use fambank_backend::application::transaction_service::TransactionService;
 use fambank_backend::domain::category::{
-    Category, CategoryId, CategoryName, CategoryRepository, CategoryRepositoryError,
+    Category, CategoryId, CategoryName, CategoryRepository, CategoryRepositoryError, CategoryType,
 };
 use fambank_backend::domain::claims::Claims;
 use fambank_backend::domain::transaction::{Transaction, TransactionId};
@@ -86,7 +86,8 @@ impl TransactionRepository for StubTransactionRepository {
     }
 }
 
-/// Minimal category stub: the transaction tests never touch `/categories`.
+/// Category stub that knows the two predefined categories the transaction
+/// tests use (same fixed ids and names as the seed migration).
 struct StubCategoryRepository;
 
 #[async_trait]
@@ -97,9 +98,26 @@ impl CategoryRepository for StubCategoryRepository {
 
     async fn find_by_id(
         &self,
-        _id: CategoryId,
+        id: CategoryId,
     ) -> Result<Option<Category>, CategoryRepositoryError> {
-        Ok(None)
+        let category = match id.to_string().as_str() {
+            FOOD_ID => Category::reconstitute(
+                id,
+                CategoryName::new("Food").unwrap(),
+                CategoryType::Expense,
+                true,
+                0,
+            ),
+            SALARY_ID => Category::reconstitute(
+                id,
+                CategoryName::new("Salary").unwrap(),
+                CategoryType::Income,
+                true,
+                0,
+            ),
+            _ => return Ok(None),
+        };
+        Ok(Some(category))
     }
 
     async fn find_by_name(
@@ -132,19 +150,21 @@ fn app() -> (Router, Arc<StubTransactionRepository>) {
         clock.clone(),
     ));
     let repo = Arc::new(StubTransactionRepository::default());
+    let categories = Arc::new(StubCategoryRepository);
     let service = Arc::new(TransactionService::new(
         repo.clone(),
+        categories.clone(),
         tokens.clone(),
         clock.clone(),
     ));
     let category_service = Arc::new(CategoryService::new(
-        Arc::new(StubCategoryRepository),
+        categories.clone(),
         tokens.clone(),
         clock.clone(),
     ));
     let metrics_service = Arc::new(MetricsService::new(
         Arc::new(EmptyMetricsRepository::new()),
-        Arc::new(StubCategoryRepository),
+        categories,
         tokens.clone(),
         clock.clone(),
     ));
@@ -234,6 +254,7 @@ async fn create_expense_with_a_valid_jwt_returns_201_and_persists_it() {
     assert_eq!(body["amount"], "-12.34");
     assert_eq!(body["amount_cents"], -1234);
     assert_eq!(body["category_id"], FOOD_ID);
+    assert_eq!(body["category_name"], "Food");
     assert_eq!(body["note"], "weekly shop");
     assert_eq!(body["date"], "2025-03-01");
     assert_eq!(body["id"].as_str().unwrap().len(), 36);
@@ -268,6 +289,7 @@ async fn create_income_returns_a_positive_amount() {
     assert_eq!(body["amount"], "5.00");
     assert_eq!(body["amount_cents"], 500);
     assert_eq!(body["category_id"], SALARY_ID);
+    assert_eq!(body["category_name"], "Salary");
     assert_eq!(body["note"], "");
     assert_eq!(repo.saved()[0].amount().to_cents(), 500);
 }
@@ -284,6 +306,7 @@ async fn a_null_category_id_creates_an_uncategorized_transaction() {
 
     assert_eq!(status, StatusCode::CREATED);
     assert_eq!(body["category_id"], Value::Null);
+    assert_eq!(body["category_name"], Value::Null);
     assert_eq!(repo.saved()[0].category_id(), None);
 }
 
@@ -299,6 +322,7 @@ async fn an_omitted_category_id_creates_an_uncategorized_transaction() {
 
     assert_eq!(status, StatusCode::CREATED);
     assert_eq!(body["category_id"], Value::Null);
+    assert_eq!(body["category_name"], Value::Null);
     assert_eq!(repo.saved()[0].category_id(), None);
 }
 

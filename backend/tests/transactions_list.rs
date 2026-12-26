@@ -26,7 +26,7 @@ use fambank_backend::application::category_service::CategoryService;
 use fambank_backend::application::metrics_service::MetricsService;
 use fambank_backend::application::transaction_service::TransactionService;
 use fambank_backend::domain::category::{
-    Category, CategoryId, CategoryName, CategoryRepository, CategoryRepositoryError,
+    Category, CategoryId, CategoryName, CategoryRepository, CategoryRepositoryError, CategoryType,
 };
 use fambank_backend::domain::claims::Claims;
 use fambank_backend::domain::transaction::{Transaction, TransactionId};
@@ -80,7 +80,8 @@ impl TransactionRepository for StubTransactionRepository {
     }
 }
 
-/// Minimal category stub: the transaction-list tests never touch `/categories`.
+/// Category stub that knows the two predefined categories the transaction
+/// tests use (same fixed ids and names as the seed migration).
 struct StubCategoryRepository;
 
 #[async_trait]
@@ -91,9 +92,26 @@ impl CategoryRepository for StubCategoryRepository {
 
     async fn find_by_id(
         &self,
-        _id: CategoryId,
+        id: CategoryId,
     ) -> Result<Option<Category>, CategoryRepositoryError> {
-        Ok(None)
+        let category = match id.to_string().as_str() {
+            FOOD_ID => Category::reconstitute(
+                id,
+                CategoryName::new("Food").unwrap(),
+                CategoryType::Expense,
+                true,
+                0,
+            ),
+            SALARY_ID => Category::reconstitute(
+                id,
+                CategoryName::new("Salary").unwrap(),
+                CategoryType::Income,
+                true,
+                0,
+            ),
+            _ => return Ok(None),
+        };
+        Ok(Some(category))
     }
 
     async fn find_by_name(
@@ -126,15 +144,21 @@ fn app() -> Router {
         clock.clone(),
     ));
     let repo = Arc::new(StubTransactionRepository::default());
-    let service = Arc::new(TransactionService::new(repo, tokens.clone(), clock.clone()));
+    let categories = Arc::new(StubCategoryRepository);
+    let service = Arc::new(TransactionService::new(
+        repo,
+        categories.clone(),
+        tokens.clone(),
+        clock.clone(),
+    ));
     let category_service = Arc::new(CategoryService::new(
-        Arc::new(StubCategoryRepository),
+        categories.clone(),
         tokens.clone(),
         clock.clone(),
     ));
     let metrics_service = Arc::new(MetricsService::new(
         Arc::new(EmptyMetricsRepository::new()),
-        Arc::new(StubCategoryRepository),
+        categories,
         tokens.clone(),
         clock.clone(),
     ));
@@ -276,18 +300,22 @@ async fn get_returns_only_the_callers_transactions_newest_first() {
         assert!(entry["amount"].is_string());
         assert!(entry["amount_cents"].is_i64());
         assert!(entry["category_id"].is_string() || entry["category_id"].is_null());
+        assert!(entry["category_name"].is_string() || entry["category_name"].is_null());
         assert!(entry["note"].is_string());
         assert!(entry["type"].is_string());
     }
     assert_eq!(list[0]["category_id"], SALARY_ID);
+    assert_eq!(list[0]["category_name"], "Salary");
     assert_eq!(list[0]["type"], "income");
     assert_eq!(list[0]["amount"], "2500.00");
     assert_eq!(list[0]["amount_cents"], 250000);
     // The middle transaction was created without a category_id: null in the DTO.
     assert_eq!(list[1]["category_id"], Value::Null);
+    assert_eq!(list[1]["category_name"], Value::Null);
     assert_eq!(list[1]["amount"], "-900.00");
     assert_eq!(list[1]["amount_cents"], -90000);
     assert_eq!(list[2]["category_id"], FOOD_ID);
+    assert_eq!(list[2]["category_name"], "Food");
 
     // The other user sees only their own transaction.
     let (status, body) = get_json(&app, Some(&token_b)).await;
@@ -296,6 +324,7 @@ async fn get_returns_only_the_callers_transactions_newest_first() {
     assert_eq!(list.len(), 1);
     assert_eq!(list[0]["user_id"], user_b);
     assert_eq!(list[0]["category_id"], FOOD_ID);
+    assert_eq!(list[0]["category_name"], "Food");
 }
 
 #[tokio::test]

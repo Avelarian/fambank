@@ -24,7 +24,7 @@ use serde::{Deserialize, Serialize};
 use crate::application::transaction_service::{
     CreateTransactionRequest, TransactionService, TransactionServiceError,
 };
-use crate::domain::transaction::Transaction;
+use crate::domain::transaction::TransactionView;
 
 use super::ErrorResponse;
 
@@ -82,6 +82,9 @@ pub struct TransactionDto {
     pub amount_cents: i64,
     /// The id (UUID) of the category, or `null` when uncategorized.
     pub category_id: Option<String>,
+    /// The name of the category (e.g. `"Food"`), resolved from `category_id`,
+    /// or `null` when uncategorized.
+    pub category_name: Option<String>,
     /// The note.
     pub note: String,
     /// The transaction date, `YYYY-MM-DD`.
@@ -91,14 +94,16 @@ pub struct TransactionDto {
     pub transaction_type: String,
 }
 
-impl From<&Transaction> for TransactionDto {
-    fn from(transaction: &Transaction) -> Self {
+impl From<&TransactionView> for TransactionDto {
+    fn from(view: &TransactionView) -> Self {
+        let transaction = view.transaction();
         Self {
             id: transaction.id().to_string(),
             user_id: transaction.user_id().to_string(),
             amount: transaction.amount().to_string(),
             amount_cents: transaction.amount().to_cents(),
             category_id: transaction.category_id().map(|id| id.to_string()),
+            category_name: view.category_name().map(|name| name.as_str().to_string()),
             note: transaction.note().as_str().to_string(),
             date: transaction.date().to_string(),
             transaction_type: transaction.transaction_type().as_str().to_string(),
@@ -133,11 +138,7 @@ async fn create_transaction(
     };
 
     match state.service.create(&token, request).await {
-        Ok(transaction) => (
-            StatusCode::CREATED,
-            Json(TransactionDto::from(&transaction)),
-        )
-            .into_response(),
+        Ok(view) => (StatusCode::CREATED, Json(TransactionDto::from(&view))).into_response(),
         Err(err) => match err {
             TransactionServiceError::Unauthorized => {
                 error_response(StatusCode::UNAUTHORIZED, err.to_string())
@@ -162,8 +163,8 @@ async fn list_transactions(State(state): State<TransactionsState>, headers: Head
     };
 
     match state.service.list(&token).await {
-        Ok(transactions) => {
-            let dtos: Vec<TransactionDto> = transactions.iter().map(TransactionDto::from).collect();
+        Ok(views) => {
+            let dtos: Vec<TransactionDto> = views.iter().map(TransactionDto::from).collect();
             (StatusCode::OK, Json(dtos)).into_response()
         }
         Err(err) => match err {

@@ -6,7 +6,7 @@ use std::str::FromStr;
 use chrono::NaiveDate;
 use uuid::Uuid;
 
-use crate::domain::category::CategoryId;
+use crate::domain::category::{CategoryId, CategoryName};
 use crate::domain::user::UserId;
 
 /// Unique identifier of a transaction.
@@ -307,5 +307,35 @@ impl Transaction {
     /// Whether this is income or an expense.
     pub fn transaction_type(&self) -> TransactionType {
         self.transaction_type
+    }
+}
+
+/// A transaction read model enriched with the category *name* resolved from
+/// the transaction's `category_id` (spec 003, ticket T1). `category_name` is
+/// `None` when the transaction is uncategorized (or the category no longer
+/// exists).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TransactionView {
+    transaction: Transaction,
+    category_name: Option<CategoryName>,
+}
+
+impl TransactionView {
+    /// Combines a transaction with its resolved category name.
+    pub fn new(transaction: Transaction, category_name: Option<CategoryName>) -> Self {
+        Self {
+            transaction,
+            category_name,
+        }
+    }
+
+    /// The underlying transaction.
+    pub fn transaction(&self) -> &Transaction {
+        &self.transaction
+    }
+
+    /// The name of the transaction's category, or `None` when uncategorized.
+    pub fn category_name(&self) -> Option<&CategoryName> {
+        self.category_name.as_ref()
     }
 }
