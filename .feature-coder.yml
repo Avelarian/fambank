@@ -33,6 +33,7 @@ zones:
   frontend-feature:
     - frontend/src/**
     - frontend/tests/**
+    - frontend/e2e/**
 
 # Setup commands run in the sandbox before the agent starts; their output is
 # never sent to the agent. They warm caches so the agent's own runs are fast.
