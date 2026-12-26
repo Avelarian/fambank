@@ -19,15 +19,15 @@ use tower::ServiceExt;
 
 use fambank_backend::adapters::http::app_router;
 use fambank_backend::adapters::jwt::Hs256TokenIssuer;
-use fambank_backend::adapters::memory::{EmptyMetricsRepository, InMemoryUserRepository};
+use fambank_backend::adapters::memory::{
+    EmptyMetricsRepository, InMemoryCategoryRepository, InMemoryStore, InMemoryUserRepository,
+};
 use fambank_backend::adapters::password::Argon2PasswordHasher;
 use fambank_backend::application::auth_service::AuthService;
 use fambank_backend::application::category_service::CategoryService;
 use fambank_backend::application::metrics_service::MetricsService;
 use fambank_backend::application::transaction_service::TransactionService;
-use fambank_backend::domain::category::{
-    Category, CategoryId, CategoryName, CategoryRepository, CategoryRepositoryError,
-};
+use fambank_backend::domain::category::CategoryRepository;
 use fambank_backend::domain::claims::Claims;
 use fambank_backend::domain::transaction::{Transaction, TransactionId};
 use fambank_backend::domain::user::{Email, UserId};
@@ -80,42 +80,6 @@ impl TransactionRepository for StubTransactionRepository {
     }
 }
 
-/// Minimal category stub: the transaction-list tests never touch `/categories`.
-struct StubCategoryRepository;
-
-#[async_trait]
-impl CategoryRepository for StubCategoryRepository {
-    async fn save(&self, _category: &Category) -> Result<(), CategoryRepositoryError> {
-        Err(CategoryRepositoryError::Storage("unused stub".to_string()))
-    }
-
-    async fn find_by_id(
-        &self,
-        _id: CategoryId,
-    ) -> Result<Option<Category>, CategoryRepositoryError> {
-        Ok(None)
-    }
-
-    async fn find_by_name(
-        &self,
-        _name: &CategoryName,
-    ) -> Result<Option<Category>, CategoryRepositoryError> {
-        Ok(None)
-    }
-
-    async fn list_all(&self) -> Result<Vec<Category>, CategoryRepositoryError> {
-        Ok(Vec::new())
-    }
-
-    async fn update(&self, _category: &Category) -> Result<(), CategoryRepositoryError> {
-        Err(CategoryRepositoryError::NotFound)
-    }
-
-    async fn delete(&self, _id: CategoryId) -> Result<(), CategoryRepositoryError> {
-        Err(CategoryRepositoryError::NotFound)
-    }
-}
-
 fn app() -> Router {
     let tokens: Arc<Hs256TokenIssuer> = Arc::new(Hs256TokenIssuer::new(SECRET));
     let clock: Arc<FixedClock> = Arc::new(FixedClock(NOW));
@@ -126,15 +90,25 @@ fn app() -> Router {
         clock.clone(),
     ));
     let repo = Arc::new(StubTransactionRepository::default());
-    let service = Arc::new(TransactionService::new(repo, tokens.clone(), clock.clone()));
+    // Seeded with the 9 predefined categories (Food, ..., Salary), so the
+    // transaction DTOs can resolve category names from category_id.
+    let categories: Arc<dyn CategoryRepository> = Arc::new(InMemoryCategoryRepository::seeded(
+        Arc::new(InMemoryStore::new()),
+    ));
+    let service = Arc::new(TransactionService::new(
+        repo,
+        categories.clone(),
+        tokens.clone(),
+        clock.clone(),
+    ));
     let category_service = Arc::new(CategoryService::new(
-        Arc::new(StubCategoryRepository),
+        categories.clone(),
         tokens.clone(),
         clock.clone(),
     ));
     let metrics_service = Arc::new(MetricsService::new(
         Arc::new(EmptyMetricsRepository::new()),
-        Arc::new(StubCategoryRepository),
+        categories,
         tokens.clone(),
         clock.clone(),
     ));
@@ -276,18 +250,22 @@ async fn get_returns_only_the_callers_transactions_newest_first() {
         assert!(entry["amount"].is_string());
         assert!(entry["amount_cents"].is_i64());
         assert!(entry["category_id"].is_string() || entry["category_id"].is_null());
+        assert!(entry["category_name"].is_string() || entry["category_name"].is_null());
         assert!(entry["note"].is_string());
         assert!(entry["type"].is_string());
     }
     assert_eq!(list[0]["category_id"], SALARY_ID);
+    assert_eq!(list[0]["category_name"], "Salary");
     assert_eq!(list[0]["type"], "income");
     assert_eq!(list[0]["amount"], "2500.00");
     assert_eq!(list[0]["amount_cents"], 250000);
     // The middle transaction was created without a category_id: null in the DTO.
     assert_eq!(list[1]["category_id"], Value::Null);
+    assert_eq!(list[1]["category_name"], Value::Null);
     assert_eq!(list[1]["amount"], "-900.00");
     assert_eq!(list[1]["amount_cents"], -90000);
     assert_eq!(list[2]["category_id"], FOOD_ID);
+    assert_eq!(list[2]["category_name"], "Food");
 
     // The other user sees only their own transaction.
     let (status, body) = get_json(&app, Some(&token_b)).await;
@@ -296,6 +274,7 @@ async fn get_returns_only_the_callers_transactions_newest_first() {
     assert_eq!(list.len(), 1);
     assert_eq!(list[0]["user_id"], user_b);
     assert_eq!(list[0]["category_id"], FOOD_ID);
+    assert_eq!(list[0]["category_name"], "Food");
 }
 
 #[tokio::test]

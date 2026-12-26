@@ -24,7 +24,7 @@ use serde::{Deserialize, Serialize};
 use crate::application::transaction_service::{
     CreateTransactionRequest, TransactionService, TransactionServiceError,
 };
-use crate::domain::transaction::Transaction;
+use crate::domain::transaction::TransactionWithCategory;
 
 use super::ErrorResponse;
 
@@ -82,6 +82,9 @@ pub struct TransactionDto {
     pub amount_cents: i64,
     /// The id (UUID) of the category, or `null` when uncategorized.
     pub category_id: Option<String>,
+    /// The name of the category (e.g. `"Food"`), resolved from `category_id`,
+    /// or `null` when the transaction is uncategorized (spec 003, ticket T1).
+    pub category_name: Option<String>,
     /// The note.
     pub note: String,
     /// The transaction date, `YYYY-MM-DD`.
@@ -91,14 +94,16 @@ pub struct TransactionDto {
     pub transaction_type: String,
 }
 
-impl From<&Transaction> for TransactionDto {
-    fn from(transaction: &Transaction) -> Self {
+impl From<&TransactionWithCategory> for TransactionDto {
+    fn from(view: &TransactionWithCategory) -> Self {
+        let transaction = view.transaction();
         Self {
             id: transaction.id().to_string(),
             user_id: transaction.user_id().to_string(),
             amount: transaction.amount().to_string(),
             amount_cents: transaction.amount().to_cents(),
             category_id: transaction.category_id().map(|id| id.to_string()),
+            category_name: view.category_name().map(|name| name.as_str().to_string()),
             note: transaction.note().as_str().to_string(),
             date: transaction.date().to_string(),
             transaction_type: transaction.transaction_type().as_str().to_string(),

@@ -18,15 +18,15 @@ use tower::ServiceExt;
 
 use fambank_backend::adapters::http::app_router;
 use fambank_backend::adapters::jwt::Hs256TokenIssuer;
-use fambank_backend::adapters::memory::{EmptyMetricsRepository, InMemoryUserRepository};
+use fambank_backend::adapters::memory::{
+    EmptyMetricsRepository, InMemoryCategoryRepository, InMemoryStore, InMemoryUserRepository,
+};
 use fambank_backend::adapters::password::Argon2PasswordHasher;
 use fambank_backend::application::auth_service::AuthService;
 use fambank_backend::application::category_service::CategoryService;
 use fambank_backend::application::metrics_service::MetricsService;
 use fambank_backend::application::transaction_service::TransactionService;
-use fambank_backend::domain::category::{
-    Category, CategoryId, CategoryName, CategoryRepository, CategoryRepositoryError,
-};
+use fambank_backend::domain::category::{CategoryId, CategoryRepository};
 use fambank_backend::domain::claims::Claims;
 use fambank_backend::domain::transaction::{Transaction, TransactionId};
 use fambank_backend::domain::user::{Email, UserId};
@@ -86,42 +86,6 @@ impl TransactionRepository for StubTransactionRepository {
     }
 }
 
-/// Minimal category stub: the transaction tests never touch `/categories`.
-struct StubCategoryRepository;
-
-#[async_trait]
-impl CategoryRepository for StubCategoryRepository {
-    async fn save(&self, _category: &Category) -> Result<(), CategoryRepositoryError> {
-        Err(CategoryRepositoryError::Storage("unused stub".to_string()))
-    }
-
-    async fn find_by_id(
-        &self,
-        _id: CategoryId,
-    ) -> Result<Option<Category>, CategoryRepositoryError> {
-        Ok(None)
-    }
-
-    async fn find_by_name(
-        &self,
-        _name: &CategoryName,
-    ) -> Result<Option<Category>, CategoryRepositoryError> {
-        Ok(None)
-    }
-
-    async fn list_all(&self) -> Result<Vec<Category>, CategoryRepositoryError> {
-        Ok(Vec::new())
-    }
-
-    async fn update(&self, _category: &Category) -> Result<(), CategoryRepositoryError> {
-        Err(CategoryRepositoryError::NotFound)
-    }
-
-    async fn delete(&self, _id: CategoryId) -> Result<(), CategoryRepositoryError> {
-        Err(CategoryRepositoryError::NotFound)
-    }
-}
-
 fn app() -> (Router, Arc<StubTransactionRepository>) {
     let tokens: Arc<Hs256TokenIssuer> = Arc::new(Hs256TokenIssuer::new(SECRET));
     let clock: Arc<FixedClock> = Arc::new(FixedClock(NOW));
@@ -132,19 +96,25 @@ fn app() -> (Router, Arc<StubTransactionRepository>) {
         clock.clone(),
     ));
     let repo = Arc::new(StubTransactionRepository::default());
+    // Seeded with the 9 predefined categories (Food, ..., Salary), so the
+    // transaction DTOs can resolve category names from category_id.
+    let categories: Arc<dyn CategoryRepository> = Arc::new(InMemoryCategoryRepository::seeded(
+        Arc::new(InMemoryStore::new()),
+    ));
     let service = Arc::new(TransactionService::new(
         repo.clone(),
+        categories.clone(),
         tokens.clone(),
         clock.clone(),
     ));
     let category_service = Arc::new(CategoryService::new(
-        Arc::new(StubCategoryRepository),
+        categories.clone(),
         tokens.clone(),
         clock.clone(),
     ));
     let metrics_service = Arc::new(MetricsService::new(
         Arc::new(EmptyMetricsRepository::new()),
-        Arc::new(StubCategoryRepository),
+        categories,
         tokens.clone(),
         clock.clone(),
     ));
@@ -234,6 +204,7 @@ async fn create_expense_with_a_valid_jwt_returns_201_and_persists_it() {
     assert_eq!(body["amount"], "-12.34");
     assert_eq!(body["amount_cents"], -1234);
     assert_eq!(body["category_id"], FOOD_ID);
+    assert_eq!(body["category_name"], "Food");
     assert_eq!(body["note"], "weekly shop");
     assert_eq!(body["date"], "2025-03-01");
     assert_eq!(body["id"].as_str().unwrap().len(), 36);
@@ -268,6 +239,7 @@ async fn create_income_returns_a_positive_amount() {
     assert_eq!(body["amount"], "5.00");
     assert_eq!(body["amount_cents"], 500);
     assert_eq!(body["category_id"], SALARY_ID);
+    assert_eq!(body["category_name"], "Salary");
     assert_eq!(body["note"], "");
     assert_eq!(repo.saved()[0].amount().to_cents(), 500);
 }
@@ -284,6 +256,7 @@ async fn a_null_category_id_creates_an_uncategorized_transaction() {
 
     assert_eq!(status, StatusCode::CREATED);
     assert_eq!(body["category_id"], Value::Null);
+    assert_eq!(body["category_name"], Value::Null);
     assert_eq!(repo.saved()[0].category_id(), None);
 }
 
@@ -299,6 +272,7 @@ async fn an_omitted_category_id_creates_an_uncategorized_transaction() {
 
     assert_eq!(status, StatusCode::CREATED);
     assert_eq!(body["category_id"], Value::Null);
+    assert_eq!(body["category_name"], Value::Null);
     assert_eq!(repo.saved()[0].category_id(), None);
 }
 

@@ -13,9 +13,11 @@ use std::sync::Arc;
 
 use chrono::NaiveDate;
 
-use crate::domain::category::CategoryId;
+use crate::domain::category::{CategoryId, CategoryName, CategoryRepository};
 use crate::domain::claims::Claims;
-use crate::domain::transaction::{Money, Note, Transaction, TransactionId, TransactionType};
+use crate::domain::transaction::{
+    Money, Note, Transaction, TransactionId, TransactionType, TransactionWithCategory,
+};
 use crate::ports::{Clock, RepositoryError, TokenIssuer, TransactionRepository};
 
 /// A request to create a transaction. The fields are still unvalidated wire
@@ -87,6 +89,7 @@ impl std::error::Error for TransactionServiceError {}
 /// The transaction service. Depends only on ports, held behind `Arc<dyn ...>`.
 pub struct TransactionService {
     transactions: Arc<dyn TransactionRepository>,
+    categories: Arc<dyn CategoryRepository>,
     tokens: Arc<dyn TokenIssuer>,
     clock: Arc<dyn Clock>,
 }
@@ -95,14 +98,35 @@ impl TransactionService {
     /// Creates the service.
     pub fn new(
         transactions: Arc<dyn TransactionRepository>,
+        categories: Arc<dyn CategoryRepository>,
         tokens: Arc<dyn TokenIssuer>,
         clock: Arc<dyn Clock>,
     ) -> Self {
         Self {
             transactions,
+            categories,
             tokens,
             clock,
         }
+    }
+
+    /// Resolves the name of a category id. `None` (uncategorized) maps to
+    /// `None`; a category id that no longer resolves (impossible behind the
+    /// `ON DELETE RESTRICT` foreign key, but defended against here) also
+    /// yields `None` so the DTO degrades to a null name instead of failing.
+    async fn resolve_category_name(
+        &self,
+        category_id: Option<CategoryId>,
+    ) -> Result<Option<CategoryName>, TransactionServiceError> {
+        let Some(id) = category_id else {
+            return Ok(None);
+        };
+        let category = self
+            .categories
+            .find_by_id(id)
+            .await
+            .map_err(|e| TransactionServiceError::Storage(e.to_string()))?;
+        Ok(category.map(|c| c.name().clone()))
     }
 
     /// Verifies a bearer token and returns its claims.
@@ -118,14 +142,15 @@ impl TransactionService {
 
     /// Creates a transaction owned by the bearer-token subject.
     ///
-    /// Returns [`TransactionServiceError::Unauthorized`] when the token is
-    /// missing/invalid/expired and [`TransactionServiceError::Validation`] for
-    /// malformed input.
+    /// Returns the created transaction enriched with its category name
+    /// (spec 003, ticket T1). Returns [`TransactionServiceError::Unauthorized`]
+    /// when the token is missing/invalid/expired and
+    /// [`TransactionServiceError::Validation`] for malformed input.
     pub async fn create(
         &self,
         token: &str,
         request: CreateTransactionRequest,
-    ) -> Result<Transaction, TransactionServiceError> {
+    ) -> Result<TransactionWithCategory, TransactionServiceError> {
         let claims = self.authenticate(token)?;
         let user_id = claims.sub();
 
@@ -168,16 +193,23 @@ impl TransactionService {
                 RepositoryError::Storage(msg) => TransactionServiceError::Storage(msg),
                 other => TransactionServiceError::Storage(other.to_string()),
             })?;
-        Ok(transaction)
+        let category_name = self
+            .resolve_category_name(transaction.category_id())
+            .await?;
+        Ok(TransactionWithCategory::new(transaction, category_name))
     }
 
-    /// Lists all transactions owned by the bearer-token subject, newest first.
+    /// Lists all transactions owned by the bearer-token subject, newest
+    /// first, each enriched with its category name (spec 003, ticket T1).
     ///
     /// Returns [`TransactionServiceError::Unauthorized`] when the token is
     /// missing/invalid/expired. The result is sorted by date descending here
     /// (a stable sort, so the repository's tie-break for equal dates is
     /// kept) so the newest-first guarantee does not depend on the repository.
-    pub async fn list(&self, token: &str) -> Result<Vec<Transaction>, TransactionServiceError> {
+    pub async fn list(
+        &self,
+        token: &str,
+    ) -> Result<Vec<TransactionWithCategory>, TransactionServiceError> {
         let claims = self.authenticate(token)?;
         let mut transactions = self
             .transactions
@@ -188,7 +220,14 @@ impl TransactionService {
                 other => TransactionServiceError::Storage(other.to_string()),
             })?;
         transactions.sort_by_key(|t| std::cmp::Reverse(t.date()));
-        Ok(transactions)
+        let mut result = Vec::with_capacity(transactions.len());
+        for transaction in transactions {
+            let category_name = self
+                .resolve_category_name(transaction.category_id())
+                .await?;
+            result.push(TransactionWithCategory::new(transaction, category_name));
+        }
+        Ok(result)
     }
 
     /// Deletes the transaction `id` owned by the bearer-token subject.
