@@ -158,6 +158,22 @@ jobs:
         run: npx playwright test
         working-directory: frontend
 
+      - name: Diagnose CORS preflight
+        if: failure()
+        run: |
+          curl -s -i -X OPTIONS http://127.0.0.1:8080/auth/login \
+            -H 'Origin: http://localhost:4200' \
+            -H 'Access-Control-Request-Method: POST' \
+            -H 'Access-Control-Request-Headers: content-type' | head -20
+          echo '--- backend log tail ---'
+          tail -20 /tmp/backend.log
+
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: playwright-results
+          path: frontend/test-results
+
   security:
     runs-on: ubuntu-latest
     steps:
