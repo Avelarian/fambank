@@ -82,17 +82,17 @@ async fn main() {
     let app = app_router(auth, transaction_service, category_service, metrics_service).layer(
         // Dev-server origins: the Angular dev server serves the UI on :4200
         // while the API listens on :8080, so browsers need explicit CORS.
+        // NOTE: allow_origin overwrites on each call — pass all origins as
+        // one array (tower-http AllowOrigin::list semantics).
         CorsLayer::new()
-            .allow_origin(
+            .allow_origin([
                 "http://localhost:4200"
                     .parse::<axum::http::HeaderValue>()
                     .expect("valid origin"),
-            )
-            .allow_origin(
                 "http://127.0.0.1:4200"
                     .parse::<axum::http::HeaderValue>()
                     .expect("valid origin"),
-            )
+            ])
             .allow_methods(Any)
             .allow_headers(Any),
     );
